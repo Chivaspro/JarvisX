@@ -1,14 +1,18 @@
 # 🤖 JARVISX
 
-### Your Personal AI Desktop Assistant — Built for Intelligence, Automation, and Extensibility
+### Your Personal AI Desktop Assistant
 
-> A smarter way to interact with your computer. Powered by AI, native desktop capabilities, and an extensible plugin ecosystem.
+> Your computer. Your assistant. Your intelligence.
 
-**JarvisX** is an AI-powered desktop assistant designed to bring intelligent automation directly to your computer. Combining a modern Tauri 2 desktop application, Rust-powered system integration, and a Node.js AI agent, JarvisX aims to make your computer more interactive, capable, and intelligent.
+<p align="center">
+  <img src="slides/assets/jarvis/JarvisPanel" 
+       alt="Jarvis Panel" width="65%" />
+</p>
 
-From natural-language commands to desktop interaction, browser automation, voice capabilities, and custom plugins, JarvisX is designed to become more than just another AI chatbot.
-
-It's your computer assistant — ready to help you get things done.
+<p align="center">
+  <img src="slides/assets/jarvis/jarvis-orb.gif"
+       alt="Jarvis Orb" width="35%" />
+</p>
 
 ---
 
