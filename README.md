@@ -480,6 +480,14 @@ If you like the project, consider giving it a star on GitHub!
 - 💡 [Request a Feature](https://github.com/Chivaspro/JarvisX/issues)
 - 📂 [Explore the Source Code](https://github.com/Chivaspro/JarvisX)
 
+- ## 📜 Policies & Legal
+
+- 🔐 [Security Policy](SECURITY.md)
+- 🔒 [Privacy Policy](PRIVACY.md)
+- 📄 [MIT License](LICENSE.md)
+
+By using JarvisX, you agree to follow the applicable licensing terms and understand the privacy and security considerations documented in this repository.
+
 Every star, contribution, and suggestion helps the project grow.
 
 ---
