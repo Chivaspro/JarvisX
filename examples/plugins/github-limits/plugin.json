@@ -1,0 +1,80 @@
+{
+  "manifestVersion": 2,
+  "name": "GitHub Limits",
+  "version": "1.0.0",
+  "description": "Your GitHub API limits at a glance, in the sidebar.",
+  "runtime": {
+    "entry": "main.mjs",
+    "schedules": [{ "id": "check", "every": "10m", "tool": "check" }]
+  },
+  "permissions": {
+    "storage": true,
+    "background": true,
+    "network": { "hosts": ["api.github.com"] },
+    "secrets": [{ "name": "token", "label": "GitHub token" }],
+    "events": ["app.start"]
+  },
+  "tools": [
+    { "name": "check", "description": "Read your GitHub API limits now, using the saved token if there is one.", "entry": "tools/check.mjs" },
+    { "name": "snapshot", "description": "The latest GitHub limits, for the sidebar page.", "entry": "tools/snapshot.mjs" },
+    {
+      "name": "save_settings",
+      "description": "Save whether the saved token is sent with each check.",
+      "entry": "tools/save_settings.mjs",
+      "parameters": {
+        "sendToken": { "type": "boolean", "required": false, "description": "Send the saved GitHub token with each check." }
+      }
+    }
+  ],
+  "ui": {
+    "sidebar": [
+      {
+        "id": "limits",
+        "title": "GitHub",
+        "icon": "cloud",
+        "description": "API limits at a glance.",
+        "refresh": 30,
+        "sections": [
+          { "id": "health", "kind": "status", "title": "Right now", "source": "snapshot", "state": "{{state}}", "text": "{{summary}}" },
+          {
+            "id": "stats",
+            "kind": "stats",
+            "source": "snapshot",
+            "items": [
+              { "label": "Limit", "value": "{{limit}}" },
+              { "label": "Remaining", "value": "{{remaining}}" },
+              { "label": "Used", "value": "{{used}}" }
+            ]
+          },
+          { "id": "rows", "kind": "table", "title": "By resource", "source": "snapshot", "path": "rows", "columns": ["Resource", "Remaining", "Limit"] },
+          {
+            "id": "actions",
+            "kind": "card",
+            "title": "Actions",
+            "sections": [
+              {
+                "id": "buttons",
+                "kind": "actions",
+                "actions": [
+                  { "id": "check", "label": "Check now", "tool": "check" },
+                  { "id": "tokens", "label": "Open tokens", "action": { "kind": "url", "url": "https://github.com/settings/tokens" } }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "settings": [
+      { "id": "token", "kind": "secrets", "title": "GitHub token", "description": "Optional. A public check works without one.", "secrets": ["token"] },
+      {
+        "id": "prefs",
+        "kind": "fields",
+        "title": "Checks",
+        "source": "snapshot",
+        "fields": [{ "name": "sendToken", "label": "Send the token", "type": "toggle", "required": false }],
+        "submit": { "label": "Save", "tool": "save_settings" }
+      }
+    ]
+  }
+}
