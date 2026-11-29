@@ -5,13 +5,8 @@
 > Your computer. Your assistant. Your intelligence.
 
 <p align="center">
-  <img src="slides/assets/jarvis/JarvisPanel" 
-       alt="Jarvis Panel" width="65%" />
-</p>
-
-<p align="center">
-  <img src="slides/assets/jarvis/jarvis-orb.gif"
-       alt="Jarvis Orb" width="35%" />
+  <img src="slides/assets/jarvis/JarvisPanel" alt="JarvisPanel" width="48%" />
+  <img src="slides/assets/jarvis/jarvis-orb.gif" alt="Jarvis Orb" width="48%" />
 </p>
 
 ---
