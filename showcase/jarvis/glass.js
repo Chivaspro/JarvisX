@@ -4,11 +4,24 @@
   const R = window.Jarvis;
   if (!R || typeof document === 'undefined') return;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const ACC = '#78ffe2', HOT = '#e6fffa', MID = '#28c4b8', DEEP = '#0e5c60', EDGE = 'rgba(3,39,34,0.6)';
-  const GLASS = 'rgba(6,22,24,0.94)', TEXT = '#dcfff6', DIM = '#8ab8b0', CORAL = '#ff8a7a', NOTE = '#e9a196';
+  let ACC = '#78ffe2', HOT = '#e6fffa', MID = '#28c4b8', DEEP = '#0e5c60', EDGE = 'rgba(3,39,34,0.6)';
+  let GLASS = 'rgba(6,22,24,0.94)', TEXT = '#dcfff6', DIM = '#8ab8b0', INK_DARK = '#032722';
+  const CORAL = '#ff8a7a', NOTE = '#e9a196';
   const MONO = '"Martian Mono", "Jarvis Arabic", ui-monospace, monospace';
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const hexRGB = (v) => `#${v.map((n) => Math.round(n).toString(16).padStart(2, '0')).join('')}`;
   const rgba = (h, a) => `rgba(${hex(h).join(',')},${a})`;
+  const blend = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+  const setTint = (pal) => {
+    if (!Array.isArray(pal) || pal.length < 5) return;
+    ACC = hexRGB(pal[3]); HOT = hexRGB(pal[4]); MID = hexRGB(pal[2]); DEEP = hexRGB(pal[1]);
+    EDGE = rgba(hexRGB(pal[0]), 0.72);
+    GLASS = rgba(hexRGB(blend(pal[0], pal[1], 0.23)), 0.97);
+    TEXT = hexRGB(blend(pal[3], pal[4], 0.48));
+    DIM = hexRGB(blend(pal[2], pal[4], 0.30));
+    INK_DARK = hexRGB(blend(pal[0], [0, 0, 0], 0.28));
+  };
+  setTint(R.tintPalette ?? R.tints?.teal);
 
   // The outline, clockwise from the top-left; tail: { side: 'top'|'right'|'bottom'|'left', at, to: [x, y] } adds a
   // stepped tail on that side, centred at `at` along it and stepping toward the point `to`.
@@ -102,7 +115,7 @@
 
   // A pixel button like the drawings' chips (ink.js): filled is teal with dark ink, otherwise dark glass with a teal
   // edge and light ink. focus adds a bright ring, so the keyboard's choice shows; down presses it into its shadow.
-  const CHIP_F = `700 11px ${MONO}`, INK_DARK = '#032722';
+  const CHIP_F = `700 11px ${MONO}`;
   const mix = (a, b, k) => `rgb(${hex(a).map((v, i) => Math.round(v + (hex(b)[i] - v) * k)).join(',')})`;
   const chipW = (label) => Math.round(textW(label, CHIP_F) + 22);
   function chip(c, x, y, w, h, label, o = {}) {
@@ -124,5 +137,9 @@
     c.restore();
   }
 
-  R.glass = { ACC, HOT, MID, DEEP, EDGE, GLASS, TEXT, DIM, CORAL, NOTE, MONO, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23 };
+  R.glass = {
+    get ACC() { return ACC; }, get HOT() { return HOT; }, get MID() { return MID; }, get DEEP() { return DEEP; },
+    get EDGE() { return EDGE; }, get GLASS() { return GLASS; }, get TEXT() { return TEXT; }, get DIM() { return DIM; },
+    CORAL, NOTE, MONO, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23, setTint,
+  };
 })();

@@ -7,7 +7,10 @@
   const R = window.Jarvis;
   if (!R || typeof document === 'undefined') return;
   // The pen's colours and size, the same as ink.js and voice/ink.swift.
-  const ACC = '#78ffe2', EDGE = 'rgba(3,39,34,0.6)', RADIUS = 2.8;
+  let ACC = '#78ffe2', EDGE = 'rgba(3,39,34,0.6)';
+  const RADIUS = 2.8;
+  const toHex = (v) => `#${v.map((n) => Math.round(n).toString(16).padStart(2, '0')).join('')}`;
+  const setTint = (pal) => { if (Array.isArray(pal) && pal.length >= 5) { ACC = toHex(pal[3]); EDGE = `rgba(${pal[0].map(Math.round).join(',')},0.72)`; } };
   const reducedMQ = matchMedia('(prefers-reduced-motion: reduce)');
   const loc = (x, y) => [x - (R.origin?.x ?? 0), y - (R.origin?.y ?? 0)];
   let cv = null, ctx = null, raf = 0, cur = null;
@@ -59,7 +62,7 @@
       path(s.pts);
       ctx.shadowBlur = 0;
       ctx.strokeStyle = EDGE; ctx.lineWidth = RADIUS * 2 + 2.5; ctx.stroke();
-      ctx.shadowColor = 'rgba(120,255,226,0.75)'; ctx.shadowBlur = glow;
+      ctx.shadowColor = ACC; ctx.shadowBlur = glow;
       ctx.strokeStyle = ACC; ctx.lineWidth = RADIUS * 2; ctx.stroke();
     }
     ctx.globalAlpha = 1; ctx.shadowBlur = 0;
@@ -82,4 +85,5 @@
     else if (m.ev === 'fade') { cur = null; for (const s of strokes) if (s.fadeAt == null) fade(s, 450, (+m.after || 0) * 1000); }
     redraw();
   };
+  R.pen.setTint = setTint;
 })();

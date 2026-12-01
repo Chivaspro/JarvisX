@@ -25,14 +25,14 @@
     create(env) {
       const { clamp, rand } = Jarvis;
       const S = (n) => Jarvis.sfx?.play(n);
-      const PAL = o.pal, L = PAL.length - 1;
+      let PAL = o.pal, L = PAL.length - 1;
       const { n: PN, t: PT } = PATTERNS[o.pattern ?? 'bayer4'], PM = PN - 1;
       // The dither pattern is pinned to the screen, or to the body while it follows the cursor (tox, toy: its cell),
       // so the shading doesn't crawl across it as it moves.
       let tox = 0, toy = 0;
       const th = (gx, gy) => PT[((gy - toy) & PM) * PN + ((gx - tox) & PM)];
       const K = o.matrix ? 4 : 1;
-      const GAP = PAL[0].map((c) => (c * 0.7) | 0);
+      let GAP = PAL[0].map((c) => (c * 0.7) | 0);
       const SCAN = o.scan ?? 1;
       const m = new Jarvis.Mover(env, { speed: o.speed ?? 95, accel: 2.4 });
       const face = new Jarvis.Face();
@@ -535,7 +535,9 @@
 
       // Plugins (the agent layer) get the kit's drawing helpers and can drive the pose.
       const kit = {
-        o, m, face, sq, hands, PAL, L, th, put, disc, line, setPx, spawn, S, startAct,
+        o, m, face, sq, hands, th, put, disc, line, setPx, spawn, S, startAct,
+        // Read through getters: the palette can change (setTint), so the plugin always gets the current one.
+        get PAL() { return PAL; }, get L() { return L; },
         get P() { return P; }, get R() { return R; }, get gw() { return gw; }, get gh() { return gh; }, get t() { return t; },
         get busy() { return !!act; },
         appear, vanish,
@@ -593,6 +595,8 @@
         morph,
         get look() { return look; },
         setLook(l) { look = pickLook(l); jst.spin = 0; jst.tail = null; },
+        // The colour: a palette of five shades (tints.js). The next frame draws in it; the native follower is handed a new picture.
+        setTint(pal) { if (!pal || pal === PAL) return; PAL = pal; L = pal.length - 1; GAP = pal[0].map((c) => (c * 0.7) | 0); kit.onTint?.(); },
         resize(env) {
           lastEnv = env;
           const S = Jarvis.unit(env);

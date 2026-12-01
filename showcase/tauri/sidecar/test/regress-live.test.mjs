@@ -68,7 +68,9 @@ await cp('CP-1 Live call opens, answers a text turn with text and voice, and han
   const { t, call, uis, sends, logs, open } = liveCall();
   const s = await open();
   assert.equal(call.open, true);
-  assert.deepEqual(uis[0], { kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
+  assert.deepEqual(uis[0], { kind: 'live', state: 'initializing', hint: 'Live · Starting…' });
+  assert.equal(uis.find((m) => m.state === 'listening'), undefined, 'not Listening before the mic sends audio');
+  call.pcm('AQACAA==');
   assert.deepEqual(uis.find((m) => m.state === 'listening'), { kind: 'live', state: 'listening', hint: 'Live · Listening… Tap to hang up' });
   assert.deepEqual(sends, [{ type: 'live_capture', on: true }], 'the mic starts once the call is listening');
   assert.equal(s.params.config.systemInstruction.startsWith('You are Jarvis.'), true, 'her prompt is Jarvis\'s');

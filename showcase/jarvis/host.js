@@ -60,6 +60,8 @@
       if (card) grown(card);
       const bar = Jarvis.askBarRect?.();
       if (bar) grown(bar);
+      const vp = Jarvis.viewportRect?.();
+      if (vp) grown(vp);
       for (const r of Jarvis.homeRects?.() ?? []) grown(r);
       const capsule = Jarvis.notchTakes?.() ? Jarvis.notchRect?.() : null;
       if (capsule) grown(capsule);
@@ -303,7 +305,8 @@
         thought.append(e.text);
         break;
       case 'text': {
-        if (listen?.open) break;
+        // Live: her words take the bubble from their listening (never swallowed). Classic keeps its rule.
+        if (listen?.open) { if (!liveOn) break; listen.close(); listen = null; }
         if (research) {
           if (research === 'looking') { research = 'writing'; panel()?.status('Writing it up'); }
           panel()?.append(e.text);
@@ -411,6 +414,7 @@
         if (notchOn()) N().done({ speech: e.speech });
         if (e.listen) waitThenListen(e.listen);
         reportSaid(e.speech);
+        liveHeard = null;
         break;
       case 'error':
         dropAutoListen();
@@ -425,6 +429,7 @@
         if (capR()) N().fail(e.message);
         else if (notchOn()) N().close();
         else a.say(e.message, { mood: 'concerned' });
+        liveHeard = null;
         break;
     }
   }
@@ -488,19 +493,46 @@
   // open (in Classic, starting to talk closes it as a no). Her words come through the agent stream, as in Classic.
   // The bubble opens when the call does and again when they speak; between turns her reply stays up.
   // liveOn: a call is open or being made (Esc hangs it up, so Esc is held meanwhile).
-  let liveHint = 'Live · Listening…', liveFresh = false, liveOn = false; // fresh: the bubble still says Connecting
+  let liveHint = 'Live · Listening…', liveFresh = false, liveOn = false; // fresh: the bubble still says Starting or Connecting
+  // Their words that arrive while her reply is up are held here, so her bubble is never taken from her. They are dropped
+  // when the reply ends: the sidecar (livecall.mjs) decides whether they show after it (only if they're still talking,
+  // which is when it sends them again). The host doesn't guess, so an echo can't pop up after her answer.
+  let liveHeard = null;
+  // The capsule's words for each state the call starts or comes back in. Listening is only shown once the mic is open
+  // (livecall.mjs sends that state after the first mic frame), so these never say Listening.
+  const LIVE_STATUS = { initializing: 'Starting', connecting: 'Connecting', reconnecting: 'Reconnecting' };
   function onLive(m) {
     const a = getAgent();
     if (m.state) liveOn = m.state !== 'closed';
     if (m.turn) { liveFresh = false; if (!notchOn()) { listen?.close(); listen = null; } return; }
-    if (m.state === 'closed') { liveFresh = false; listen?.close(); listen = null; if (notchOn() && !responding) N().close(); return; }
+    if (m.state === 'closed') { liveFresh = false; liveHeard = null; listen?.close(); listen = null; if (notchOn() && !responding) N().close(); return; }
     if (m.hint) liveHint = m.hint;
+    // The mic's level, from the frames the call sends (livecall.mjs): the bubble's bars and the capsule's wave.
+    if (m.level != null) { listen?.level(m.level); if (notchOn()) N().level(m.level); return; }
     const open = () => { if (!listen && !ask) { endTalk(); listen = a.listen({ placeholder: liveHint }); } };
-    if (m.heard != null) { liveFresh = false; if (notchOn()) N().heard(m.heard); else { open(); listen?.set(m.heard); } return; }
-    if (m.state === 'connecting' || (m.state === 'listening' && liveFresh)) {
-      liveFresh = m.state === 'connecting';
-      if (notchOn()) { N().listen(); return; }
+    if (m.heard != null) {
+      if (responding) { liveHeard = m.heard; return; } // her reply is on screen: their words wait for it to end
+      liveFresh = false; if (notchOn()) N().heard(m.heard); else { open(); listen?.set(m.heard); } return;
+    }
+    const starting = m.state === 'initializing' || m.state === 'connecting';
+    if (starting || (m.state === 'listening' && liveFresh)) {
+      liveFresh = m.state !== 'listening';
+      if (notchOn()) { if (m.state === 'listening') N().listen(); else N().status(LIVE_STATUS[m.state]); return; }
+      // Initializing, then connecting: the same bubble says which, without being rebuilt.
+      if (starting && listen) { listen.hint?.(liveHint); return; }
       listen?.close(); listen = null; open();
+    } else if (m.state === 'reconnecting') {
+      // The mic stays open while the call reconnects; the bubble says so until the call is back.
+      if (notchOn()) { if (!responding) N().status(LIVE_STATUS.reconnecting); return; }
+      // Its words are cleared for the status: the words left from a finished turn would hide it. Words they speak
+      // from now on take the bubble again (heard).
+      if (listen) { listen.set(''); listen.hint?.(liveHint); } else if (!responding) open();
+    } else if (m.state === 'listening') {
+      listen?.hint?.(liveHint); // back to listening (after a reconnect): the bubble's words follow
+    } else if (m.state === 'interrupted') {
+      // They cut in: the bubble listens to them again, and what they say comes through as they say it.
+      if (notchOn()) N().listen();
+      else { listen?.close(); listen = null; open(); }
     } else if (m.state === 'thinking') { if (notchOn()) N().think(); else listen?.processing(); }
   }
 
@@ -532,6 +564,7 @@
     if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
     if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }
     if (m.kind === 'size') { for (const t of Jarvis.tiles ?? []) t.creature.setForm?.(m.size); return; }
+    if (m.kind === 'tint') { if (Jarvis.tints?.[m.tint]) Jarvis.applyTintTheme?.(m.tint); return; }
     if (m.kind === 'look') {
       for (const t of Jarvis.tiles ?? []) t.creature.setLook?.(m.look);
       field.setAttribute('aria-label', `Message for ${NAMES[m.look] ?? NAMES.jarvis}`);
@@ -577,6 +610,7 @@
     else if (m.kind === 'agent') onAgent(m.e);
     else if (m.kind === 'voice') onVoice(m);
     else if (m.kind === 'live') onLive(m);
+    else if (m.kind === 'viewport') Jarvis.viewport?.handle(m);
     else if (m.kind === 'list') Jarvis.ink?.reminders(m);
     else if (m.kind === 'front_window') Jarvis.sidebar?.front(m);
   };

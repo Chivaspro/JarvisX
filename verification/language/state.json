@@ -1,0 +1,259 @@
+{
+ "tab": "general",
+ "status": {
+  "state": "ready",
+  "text": "Ready"
+ },
+ "name": "Jarvis",
+ "look": "jarvis",
+ "looks": [
+  [
+   "jarvis",
+   "Jarvis"
+  ]
+ ],
+ "version": "1.0",
+ "update": {
+  "available": null,
+  "checking": false,
+  "installing": false,
+  "done": null,
+  "result": null,
+  "page": false
+ },
+ "model": {
+  "name": "Claude Sonnet"
+ },
+ "providers": [],
+ "tint": "#4fd1c5",
+ "tints": [],
+ "size": "default",
+ "sizes": [
+  [
+   "default",
+   "Default"
+  ],
+  [
+   "small",
+   "Small"
+  ]
+ ],
+ "voiceMode": "classic",
+ "voice": null,
+ "tts": null,
+ "replies": "text",
+ "sound": true,
+ "actions": false,
+ "skipAllow": false,
+ "learnSkills": true,
+ "notch": "off",
+ "notchReal": false,
+ "gameMode": null,
+ "login": {
+  "on": false
+ },
+ "sync": null,
+ "cameraId": "",
+ "secondBrain": null,
+ "brief": {
+  "on": false,
+  "todoist": false,
+  "canTodoist": false
+ },
+ "busy": false,
+ "loggingIn": false,
+ "askKeys": [],
+ "writeKeys": false,
+ "hybrid": {
+  "on": false,
+  "jobs": [],
+  "active": ""
+ },
+ "subagents": {
+  "on": false,
+  "delegate": "ask",
+  "codex": {},
+  "crew": []
+ },
+ "efforts": {},
+ "fallbacks": {
+  "on": false,
+  "slots": [],
+  "limited": [],
+  "unavailable": [],
+  "using": ""
+ },
+ "commitments": [],
+ "facts": [],
+ "skills": [],
+ "plugins": [],
+ "pluginsSafe": true,
+ "connections": [],
+ "jobs": [],
+ "recent": [],
+ "usage": null,
+ "problem": null,
+ "intro": null,
+ "canNew": true,
+ "localServers": [],
+ "geminiModels": [],
+ "geminiVoices": [],
+ "fishModels": [],
+ "fishFree": false,
+ "shortcuts": null,
+ "snap": false,
+ "os": "windows",
+ "whatsNewFrom": null,
+ "instructions": "",
+ "instructionsMax": 2000,
+ "focus": null,
+ "studio": null,
+ "geminiShared": false,
+ "geminiModel": "",
+ "fishModel": "",
+ "geminiVoice": "",
+ "customVoice": "",
+ "pluginTab": null,
+ "shortcutsEdit": null,
+ "replyLangs": [
+  "tl",
+  "en"
+ ],
+ "replyLanguages": [
+  {
+   "code": "en",
+   "name": "English",
+   "classic": true
+  },
+  {
+   "code": "tl",
+   "name": "Filipino (Tagalog)",
+   "classic": false
+  },
+  {
+   "code": "ceb",
+   "name": "Cebuano",
+   "classic": false
+  },
+  {
+   "code": "zh",
+   "name": "Chinese (Mandarin)",
+   "classic": false
+  },
+  {
+   "code": "es",
+   "name": "Spanish",
+   "classic": true
+  },
+  {
+   "code": "fr",
+   "name": "French",
+   "classic": true
+  },
+  {
+   "code": "de",
+   "name": "German",
+   "classic": true
+  },
+  {
+   "code": "it",
+   "name": "Italian",
+   "classic": true
+  },
+  {
+   "code": "pt",
+   "name": "Portuguese",
+   "classic": true
+  },
+  {
+   "code": "nl",
+   "name": "Dutch",
+   "classic": true
+  },
+  {
+   "code": "pl",
+   "name": "Polish",
+   "classic": true
+  },
+  {
+   "code": "ro",
+   "name": "Romanian",
+   "classic": true
+  },
+  {
+   "code": "uk",
+   "name": "Ukrainian",
+   "classic": true
+  },
+  {
+   "code": "ru",
+   "name": "Russian",
+   "classic": true
+  },
+  {
+   "code": "ja",
+   "name": "Japanese",
+   "classic": false
+  },
+  {
+   "code": "ko",
+   "name": "Korean",
+   "classic": false
+  },
+  {
+   "code": "id",
+   "name": "Indonesian",
+   "classic": false
+  },
+  {
+   "code": "ms",
+   "name": "Malay",
+   "classic": false
+  },
+  {
+   "code": "jv",
+   "name": "Javanese",
+   "classic": false
+  },
+  {
+   "code": "vi",
+   "name": "Vietnamese",
+   "classic": false
+  },
+  {
+   "code": "th",
+   "name": "Thai",
+   "classic": false
+  },
+  {
+   "code": "hi",
+   "name": "Hindi",
+   "classic": false
+  },
+  {
+   "code": "bn",
+   "name": "Bengali",
+   "classic": false
+  },
+  {
+   "code": "ta",
+   "name": "Tamil",
+   "classic": false
+  },
+  {
+   "code": "te",
+   "name": "Telugu",
+   "classic": false
+  },
+  {
+   "code": "ar",
+   "name": "Arabic",
+   "classic": false
+  },
+  {
+   "code": "tr",
+   "name": "Turkish",
+   "classic": false
+  }
+ ]
+}

@@ -8,6 +8,8 @@
   const $ = (id) => document.getElementById(id);
   const TAURI = window.__TAURI__?.core?.invoke;
   const invoke = TAURI ?? preview();
+  // Clicking the header is inert; only a deliberate pointer movement starts the native drag.
+  window.JarvisPanelDrag?.attach($('panel-drag'), window, invoke);
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
   const hide = () => invoke('panel_hide').catch(() => {});
   // An action from the menu's list. away: it happens on the desktop, so the panel steps aside first.
@@ -117,10 +119,25 @@
     el('div', { className: 'ghead' }, title ? el('h2', {}, title, n != null ? el('span', { className: 'n', textContent: String(n) }) : null) : null, desc ? el('p', { textContent: desc }) : null),
     ...kids);
   // A page's tabs (Memory, Model, Appearance, Listening): one part of the page at a time. tabs: [id, label]; pick(id) switches.
-  const tabRow = (label, panel, tabs, on, pick) => el('div', { className: 'tabs', role: 'tablist', 'aria-label': label }, tabs.map(([id, text]) => el('button', {
-    className: 'tab', type: 'button', role: 'tab', id: `tab-${id}`, 'aria-selected': String(on === id), 'aria-controls': panel, tabIndex: on === id ? 0 : -1, 'data-k': `tab-${id}`,
-    on: { click: () => { if (on !== id) { pick(id); disarm(); render(`tab-${id}`); } } },
-  }, text)));
+  // Where each row of tabs was scrolled to, so a re-render keeps it there (the rows are drawn again each time).
+  const tabScroll = new Map();
+  const tabRow = (label, panel, tabs, on, pick) => {
+    const row = el('div', { className: 'tabs', role: 'tablist', 'aria-label': label }, tabs.map(([id, text]) => el('button', {
+      className: 'tab', type: 'button', role: 'tab', id: `tab-${id}`, 'aria-selected': String(on === id), 'aria-controls': panel, tabIndex: on === id ? 0 : -1, 'data-k': `tab-${id}`,
+      on: { click: () => { if (on !== id) { pick(id); disarm(); render(`tab-${id}`); } } },
+    }, text)));
+    row.addEventListener('scroll', () => tabScroll.set(label, row.scrollLeft), { passive: true });
+    // The mouse wheel moves a crowded row sideways (only when it overflows; otherwise the page scrolls as usual).
+    row.addEventListener('wheel', (e) => { if (e.deltaY && !e.deltaX && row.scrollWidth > row.clientWidth) { e.preventDefault(); row.scrollLeft += e.deltaY; } }, { passive: false });
+    // Once it's on screen: back where it was, and the picked tab in view (a plugin's tab can be the last one).
+    requestAnimationFrame(() => {
+      row.scrollLeft = tabScroll.get(label) ?? 0;
+      const s = row.querySelector('[aria-selected="true"]'); if (!s) return;
+      const a = s.getBoundingClientRect(), b = row.getBoundingClientRect();
+      if (a.left < b.left) row.scrollLeft -= b.left - a.left + 8; else if (a.right > b.right) row.scrollLeft += a.right - b.right + 8;
+    });
+    return row;
+  };
   // The tab picked on a page: the one kept from before when it's still offered, else the first.
   const pageTab = (page, tabs, first = tabs[0][0]) => (tabs.some(([id]) => id === ui.tabs[page]) ? ui.tabs[page] : first);
   const pluginTabsFor = (page) => (state?.pluginUI?.tabs ?? []).filter((t) => t.page === page);
@@ -475,6 +492,7 @@
       act(name) { if (!K || REDUCED.matches) return; K.startAct(name); actUntil = clock + (ACT_SECS[name] ?? 3); },
       setLook(l) { if (l === me.look) return; me.look = l; me.kit.setLook(l); },
       setForm(f) { if (f === me.form) return; me.form = f; me.kit.setForm(f); },
+      setTint(p) { me.kit.setTint(p); },
       appear(v = 'materialize') { me.kit.appear(REDUCED.matches ? 'crt' : v, w / 2, h * y); },
       step(dt) {
         clock += dt; env.t += dt; env.reduced = REDUCED.matches;
@@ -489,6 +507,8 @@
       },
     };
     me.kit.setLook(look); me.kit.setForm(form); me.kit.resize(env);
+    // Keep the small live canvas in step with the animated app-wide colour transition.
+    window.Jarvis?.subscribeTint?.((palette) => me.setTint(palette));
     me.kit.mover.anchor = { x: w / 2, y: h * y, r: 1.5 };
     me.kit.vanish(null, true);
     live.add({ me, canvas });
@@ -520,6 +540,7 @@
     if (seen.look && state.look !== seen.look) { avatar.setLook(state.look); avatar.act('wave'); quip(QUIPS[state.look] ?? 'Hi!'); }
     else avatar.setLook(state.look);
     avatar.setForm(state.size);
+    avatar.setTint(window.Jarvis?.tintPalette ?? window.Jarvis?.tints?.[state.tint]);
     if (state.update.available && state.update.available !== seen.update && seen.look) { avatar.act('hype'); quip(`Jarvis ${state.update.available} is here!`); }
     seen.look = state.look; seen.update = state.update.available;
   }
@@ -1002,13 +1023,28 @@
         el('div', { className: 'keyform' }, field(`${ADD}-key`, 'key', 'API key (optional)', { type: 'password', max: 1000 }), btn('Save', save, { k: `save:${ADD}` })),
         toggle('Its models can see images', 'Most servers don\'t say, so tell me.', a.images, () => { a.images = !a.images; render(`img:${ADD}`); }, `img:${ADD}`)) : null);
   }
+  function mountReactTintPicker(pane) {
+    const mount = pane?.querySelector('[data-react-mount="tint-picker"]');
+    if (!mount || !window.JarvisReact?.mountTintPicker || !state) return;
+    window.JarvisReact.mountTintPicker(mount, {
+      options: state.tints,
+      value: state.tint,
+      onChange: (value) => { if (state.tint !== value) act(`tint:${value}`); },
+    });
+  }
+  window.addEventListener('jarvis-react-ready', () => mountReactTintPicker($('pane-appearance')));
+
   function appearancePage() {
     const tabs = tabsWithPlugins('appearance', [['look', 'Look'], ['size', 'Size']]), t = pageTab('appearance', tabs);
     const head = el('div', { className: 'mhead' }, tabRow('Appearance', 'look-panel', tabs, t, (id) => { ui.tabs.appearance = id; }));
     const extension = pluginTabFor('appearance', t);
     if (extension) return [head, tabPanel('look-panel', t, pluginTabBody(extension))];
+    const colorPicker = el('div', { className: 'react-tint-root', 'data-react-mount': 'tint-picker' },
+      // The original accessible picker remains as a fallback until the React bundle mounts.
+      picks('Color', state.tints, state.tint, (x) => act(`tint:${x}`), 'tint'));
     return [head, tabPanel('look-panel', t, t === 'look'
-      ? group(null, 'Each look has its own name and voice.', null, lookTiles())
+      ? el('div', {}, group(null, 'Each look has its own name and voice.', null, lookTiles()),
+          group(null, 'The colour of its light, on screen and at the cursor.', null, colorPicker))
       : group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS)))];
   }
   // The looks as live tiles: each one's character, playing, at the size picked below. Kept between renders (a state update mustn't restart
@@ -1032,6 +1068,7 @@
         r?.appear('crt');
       }
       t.r?.setForm(state.size);
+      t.r?.setTint?.(window.Jarvis?.tintPalette ?? window.Jarvis?.tints?.[state.tint]);
       const on = state.look === id;
       t.b.setAttribute('aria-checked', String(on)); t.b.tabIndex = on ? 0 : -1;
       t.b.dataset.tip = on ? `I'm ${name} now.` : `Switch me to ${name}, with ${name}'s own voice.`;
@@ -1269,9 +1306,86 @@
       foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),
     };
   }
+  // The camera is selected in the native General page and used by the on-screen webcam viewport.
+  let cameraDevices = [], cameraBusy = false, cameraNote = '';
+  async function findCameras() {
+    const media = navigator.mediaDevices;
+    if (!media?.getUserMedia || !media?.enumerateDevices) { cameraNote = 'Camera access is not available in this window.'; if (state && tab === 'general') render(); return; }
+    cameraBusy = true; cameraNote = 'Checking camera permissions…'; if (state && tab === 'general') render();
+    let permissionStream = null;
+    try {
+      permissionStream = await media.getUserMedia({ video: true, audio: false });
+      permissionStream.getTracks().forEach((track) => track.stop());
+      cameraDevices = (await media.enumerateDevices()).filter((device) => device.kind === 'videoinput').map((device, index) => ({ id: device.deviceId, label: device.label || `Camera ${index + 1}` }));
+      cameraNote = cameraDevices.length ? `${cameraDevices.length} camera${cameraDevices.length === 1 ? '' : 's'} found.` : 'No cameras were found.';
+    } catch (error) {
+      permissionStream?.getTracks().forEach((track) => track.stop());
+      cameraNote = error?.name === 'NotAllowedError' ? 'Camera permission was denied. Allow Jarvis to use your camera in Windows Settings.' : 'Could not access the camera. Check that it is connected and not being used by another app.';
+    } finally { cameraBusy = false; if (state && tab === 'general') render(); }
+  }
+  function cameraGroup() {
+    const picker = el('select', { className: 'px', 'aria-label': 'Camera device', disabled: !cameraDevices.length });
+    picker.append(el('option', { value: '', textContent: 'System default camera' }));
+    for (const device of cameraDevices) picker.append(el('option', { value: device.id, textContent: device.label }));
+    picker.value = state.cameraId || '';
+    picker.addEventListener('change', () => { state.cameraId = picker.value; send({ type: 'camera_select', id: picker.value }); });
+    const field = el('span', { className: 'px field select' }, picker);
+    return group('Camera', 'Choose which webcam Jarvis shows in its on-screen viewport.', null,
+      el('div', { className: 'setting' }, el('span', {}, 'Camera device', el('small', { textContent: cameraDevices.length ? 'Used by the webcam viewport' : 'Find cameras to choose a device' })), field),
+      el('div', { className: 'links' },
+        btn(cameraBusy ? 'Checking…' : 'Find cameras', () => void findCameras(), { kind: 'ghost', k: 'camera-find', disabled: cameraBusy }),
+        btn('Show webcam', () => send({ type: 'camera_show' }), { kind: 'primary', k: 'camera-show' })),
+      cameraNote ? el('p', { className: 'hint', role: 'status', textContent: cameraNote }) : null);
+  }
+
+  // ---- Language (General → Language): a dropdown of the languages I answer in. Pick Automatic (nothing picked), one
+  // language (I answer only in it) or several (I answer in whichever you speak, and in the first one you picked when
+  // you speak another). The picks are a draft until Apply sends them; the sidecar's copy resets the draft when it
+  // changes. The catalogue comes from the sidecar (state.replyLanguages), so the list and the prompt can't disagree.
+  ui.lang ??= { open: false, draft: [], key: null };
+  function languageGroup() {
+    const L = ui.lang, saved = state.replyLangs ?? [], cat = state.replyLanguages ?? [];
+    const savedKey = JSON.stringify(saved);
+    if (L.key !== savedKey) { L.key = savedKey; L.draft = [...saved]; }
+    const nameOf = (c) => cat.find((x) => x.code === c)?.name ?? c;
+    const classicOf = (c) => cat.find((x) => x.code === c)?.classic !== false;
+    const dirty = JSON.stringify(L.draft) !== savedKey;
+    const summary = (list) => (list.length ? list.map(nameOf).join(', ') : 'Automatic');
+    const toggle = (code) => {
+      L.draft = L.draft.includes(code) ? L.draft.filter((c) => c !== code) : [...L.draft, code];
+      render(`lang:${code}`);
+    };
+    const rows = [
+      el('button', { className: 'px chord', type: 'button', role: 'checkbox', 'aria-checked': String(!L.draft.length), 'data-k': 'lang:auto',
+        title: 'Answer in the language you speak', on: { click: () => { if (L.draft.length) { L.draft = []; render('lang:auto'); } } } },
+        el('span', { className: 'px cap', textContent: 'Automatic' })),
+      ...cat.map((x) => el('button', { className: 'px chord', type: 'button', role: 'checkbox', 'aria-checked': String(L.draft.includes(x.code)), 'data-k': `lang:${x.code}`,
+        'data-tip': x.classic ? null : 'Classic voice can\'t hear this one. Live voice can.', on: { click: () => toggle(x.code) } },
+        el('span', { className: 'px cap', textContent: x.name }))),
+    ];
+    const menu = L.open ? el('div', { className: 'lang-menu', role: 'group', 'aria-label': 'Languages I answer in' },
+      el('p', { className: 'hint', textContent: 'Pick one to answer only in it, or several to answer in whichever you speak. Apply saves it.' }),
+      el('div', { className: 'lang-opts' }, rows),
+      el('div', { className: 'links' },
+        btn('Apply', () => { send({ type: 'reply_langs', langs: L.draft }); L.open = false; render('lang:open'); }, { kind: 'primary', k: 'lang:apply', disabled: !dirty }),
+        dirty ? btn('Cancel', () => { L.draft = [...saved]; L.open = false; render('lang:open'); }, { k: 'lang:cancel' }) : null)) : null;
+    const trigger = el('button', { className: 'px lang-trigger', type: 'button', 'aria-haspopup': 'true', 'aria-expanded': String(L.open), 'data-k': 'lang:open',
+      on: { click: () => { L.open = !L.open; render('lang:open'); } } },
+      el('span', { textContent: summary(L.draft) + (dirty ? ' (not applied)' : '') }),
+      el('span', { className: 'lang-caret', 'aria-hidden': 'true', textContent: L.open ? '▴' : '▾' }));
+    // Classic voice can't hear some of the saved languages: say so, and where to switch to Live.
+    const misses = saved.filter((c) => !classicOf(c)).map(nameOf);
+    const voiceLive = state.voiceMode === 'live';
+    return group('Language', 'The languages I answer in. Live voice understands all of them.', null,
+      el('div', { className: 'lang-dd' }, trigger, menu),
+      misses.length && !voiceLive
+        ? el('p', { className: 'hint', role: 'status', textContent: `Classic voice may not hear ${misses.join(', ')}. Live voice mode understands ${misses.length > 1 ? 'them' : 'it'} best: Speaking → Voice mode → Live.` })
+        : null);
+  }
   // What I may do, and when I start.
   function generalPage() {
     return [
+      languageGroup(),
       group('General', 'What I may do, and when I start.', null,
         toggle('Sound effects', null, state.sound, () => act('sound'), 'sound'),
         state.notch != null ? group('Where I appear', 'Beside your cursor, or from the top of the screen.', null,
@@ -1286,6 +1400,7 @@
           el('span', {}, 'Sync memory', el('small', { title: state.sync.dir, textContent: !state.sync.dir ? 'Share reminders and memory with your other computer' : state.sync.error ? `Not syncing: ${state.sync.error}` : `Via ${state.sync.dir.split(/[\\/]/).filter(Boolean).pop()}${state.sync.at ? ` · ${new Date(state.sync.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}` })),
           state.sync.dir ? [state.sync.paused ? link('Sync anyway', () => act('syncallow'), { k: 'syncallow', danger: true, aria: 'Sync anyway, removing those items on every computer' }) : null,
             link('Stop', () => act('syncstop'), { k: 'syncstop', aria: 'Stop syncing memory' })] : link('Set up', () => act('syncsetup'), { k: 'syncsetup', aria: 'Set up memory sync' })) : null),
+      cameraGroup(),
       // Help (it was on the About page): the setup guide, the logs and a diagnostics file to send.
       group('Help', null, null,
         el('div', { className: 'links' },
@@ -1452,9 +1567,76 @@
   }
 
   // ---------------------------------------------------------------- render
-  const PANES = { home, memory, abilities: abilitiesPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, secondbrain: secondBrainPage, whatsnew: whatsNewPage };
-  const PAGE_LABELS = { home: 'Home', speaking: 'Speaking', shortcuts: 'Shortcuts', general: 'General', secondbrain: 'Second brain', whatsnew: 'What’s new' };
-  const PAGES_WITH_NATIVE_TABS = new Set(['memory', 'abilities', 'model', 'appearance', 'listening']);
+  const chatPage = () => [el('div', { className: 'jc-chat-mount', id: 'jarvis-chat-mount' })];
+  let chatReactImport = null;
+  const chatReactProps = () => ({
+    onOpen: () => send({ type: 'panel_chat_open' }),
+    onSend: (payload) => send({ type: 'panel_chat_send', text: payload.text, media: payload.media, attachments: payload.attachments }),
+    onNewChat: () => send({ type: 'panel_chat_new' }),
+    onStop: () => send({ type: 'panel_chat_stop' }),
+    onHistory: () => send({ type: 'panel_chat_history' }),
+    onLoadHistory: (id) => send({ type: 'panel_chat_load', id }),
+  });
+  function chatLoadError(mount, error) {
+    if (!mount) return;
+    mount.dataset.reactLoading = 'false';
+    if (!mount.isConnected || tab !== 'chat') return;
+    const retry = btn('Retry', () => {
+      chatReactImport = null;
+      mount.dataset.reactMounted = 'false';
+      mountReactChatPanel(mount);
+    }, { kind: 'primary mini', aria: 'Retry loading Chat' });
+    mount.dataset.reactLoading = 'false';
+    mount.replaceChildren(el('div', { className: 'jc-chat-load-error', role: 'alert' },
+      el('strong', { textContent: 'Chat panel could not load' }),
+      el('p', { textContent: 'Jarvis could not start the React Chat interface. Check that the React bundle was copied into the native app resources.' }),
+      el('code', { textContent: error instanceof Error ? error.message : String(error) }),
+      retry));
+  }
+  function loadChatReactBridge() {
+    if (window.JarvisReact?.mountChatPanel) return Promise.resolve(window.JarvisReact);
+    if (!chatReactImport) {
+      // The bridge is also loaded from index.html. Importing it on demand closes the startup race
+      // where the native panel can be opened before the module script has finished evaluating.
+      chatReactImport = import('../react-ui/dist/jarvis-react-ui.js').then(() => {
+        if (!window.JarvisReact?.mountChatPanel) throw new Error('The React bundle loaded but did not register window.JarvisReact.mountChatPanel.');
+        return window.JarvisReact;
+      }).catch((error) => { chatReactImport = null; throw error; });
+    }
+    return chatReactImport;
+  }
+  function mountReactChatPanel(mount) {
+    if (!mount) return;
+    const bridge = window.JarvisReact;
+    if (bridge?.mountChatPanel) {
+      try {
+        bridge.mountChatPanel(mount, chatReactProps());
+        mount.dataset.reactMounted = 'true';
+        mount.dataset.reactLoading = 'false';
+      } catch (error) { chatLoadError(mount, error); }
+      return;
+    }
+    if (mount.dataset.reactLoading === 'true') return;
+    mount.dataset.reactLoading = 'true';
+    mount.replaceChildren(el('div', { className: 'jc-chat-loading', role: 'status' },
+      el('span', { className: 'jc-chat-led', 'aria-hidden': 'true' }),
+      el('span', { textContent: 'Loading Jarvis Chat…' })));
+    loadChatReactBridge().then((ready) => {
+      mount.dataset.reactLoading = 'false';
+      if (!mount.isConnected || tab !== 'chat') return;
+      if (mount.dataset.reactMounted !== 'true') {
+        ready.mountChatPanel(mount, chatReactProps());
+        mount.dataset.reactMounted = 'true';
+        // The initial panel_chat_open can arrive before React is ready. Request a fresh
+        // snapshot after mounting so the first conversation/history is not lost.
+        send({ type: 'panel_chat_open' });
+      }
+      mount.dataset.reactLoading = 'false';
+    }).catch((error) => chatLoadError(mount, error));
+  }
+  const PANES = { home, chat: chatPage, memory, abilities: abilitiesPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, secondbrain: secondBrainPage, whatsnew: whatsNewPage };
+  const PAGE_LABELS = { home: 'Home', chat: 'Chat', speaking: 'Speaking', shortcuts: 'Shortcuts', general: 'General', secondbrain: 'Second brain', whatsnew: 'What’s new' };
+  const PAGES_WITH_NATIVE_TABS = new Set(['chat', 'memory', 'abilities', 'model', 'appearance', 'listening']);
   const pageNames = () => Object.keys(PANES);
   function syncPluginPages() {
     const nav = document.querySelector('.nav'), body = document.querySelector('.body');
@@ -1503,10 +1685,23 @@
     // A page with a list fits it to the room left and pages it; any other page scrolls.
     const draw = () => {
       activePluginItem = null;
+      if (tab === 'chat') {
+        let mount = pane.querySelector('#jarvis-chat-mount');
+        if (!mount) {
+          window.JarvisReact?.unmountWithin?.(pane);
+          mount = el('div', { className: 'jc-chat-mount', id: 'jarvis-chat-mount' });
+          pane.replaceChildren(mount);
+        }
+        mountReactChatPanel(mount);
+        pane.classList.remove('paged');
+        return;
+      }
       let content = PANES[tab]();
       if (!PAGES_WITH_NATIVE_TABS.has(tab)) content = pageWithPluginTabs(tab, PAGE_LABELS[tab] ?? tab, content);
       content = [...content, pluginActionGroup(pluginButtonsForPage(tab))];
+      window.JarvisReact?.unmountWithin?.(pane);
       pane.replaceChildren(...content.flat().filter(Boolean));
+      mountReactTintPicker(pane);
       pane.classList.toggle('paged', !!pane.querySelector('.pagebox')); keepGone();
     };
     draw();
@@ -1556,6 +1751,7 @@
     }
     $('pane-' + name).closest('.body').scrollTop = 0;
     render(null, changed);
+    if (name === 'chat') send({ type: 'panel_chat_open' });
     const currentNav = navi(name);
     if (changed && currentNav) { currentNav.classList.remove('ping'); void currentNav.offsetWidth; currentNav.classList.add('ping'); }
     if (focus) currentNav?.focus();
@@ -1600,7 +1796,8 @@
       return;
     }
     const g = e.target.closest?.('[role="radiogroup"]');
-    if (!g || !['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+    // Radix's React radio group owns arrow-key navigation for its own controls.
+    if (!g || g.hasAttribute('data-radix-radio-group') || !['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
     e.preventDefault();
     const all = [...g.querySelectorAll('[role="radio"]')], i = all.indexOf(e.target);
     const next = all[(i + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length];
@@ -1651,6 +1848,7 @@
   window.__panel = (m) => {
     if (m.kind === 'state') {
       const first = !state; state = m.state;
+      window.Jarvis?.applyTintTheme?.(state.tint);
       syncPluginPages();
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
@@ -1660,12 +1858,16 @@
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
     else if (m.kind === 'pluginpanel') pluginSheet(m);
     else if (m.kind === 'brain') onBrain(m);
+    else if (m.kind === 'chat') window.JarvisReact?.chatEvent?.(m.event);
     else if (m.kind === 'copied' && m.which === 'problem') note(m.ok ? 'Copied the error details. Paste them into your report.' : "Couldn't copy the error details. Try Save diagnostics.", !m.ok);
     else if (m.kind === 'copied') {
       if (!m.ok && state?.bind?.[m.which]) { ui.bindShown.add(m.which); render(`bind-${m.which}`); }
       note(m.ok ? 'Copied. Paste it into a new custom shortcut.' : "Couldn't copy it. Select the command and copy it instead.", !m.ok);
     }
   };
+  window.addEventListener('jarvis-react-ready', () => {
+    if (tab === 'chat' && state) { render(null, false); send({ type: 'panel_chat_open' }); }
+  });
   send({ type: 'panel_open' });
   // The first show: the window was made hidden, so the switch-on is played here (main.rs's call may land
   // before this script has run).
@@ -1720,6 +1922,7 @@
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
+      tint: 'teal', tints: [['teal', 'Teal'], ['red', 'Red'], ['blue', 'Blue'], ['amber', 'Amber'], ['violet', 'Violet'], ['green', 'Green'], ['white', 'White']],
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false, customVoice: '14129c3e320149449d6bada6862f7338', instructions: '', instructionsMax: 8000,
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',
@@ -1745,11 +1948,26 @@
       // Effort per slot: '' is automatic (low); computer use is set to High, and backup 1 (Gemini, which only thinks at High) too.
       efforts: { default: '', computer: 'high', code: '', agents: '', draw: '', web: '', backup1: 'high', backup2: '' },
       voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' }, shortcuts: { talk: { value: 'control+option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] }, keys: [{ id: 'summon', words: 'Control+Option+S' }, { id: 'snap', words: 'Control+Option+A' }, { id: 'list', words: 'Control+Option+L' }] }, writeKeys: { value: 'option+command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] },
-      sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
+      sound: true, cameraId: '', notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
     };
     if (q.has('busy')) Object.assign(s, { busy: true, status: { state: 'busy', text: 'Reading notes.md' } });
+    // ?composio: a plugin with a page of its own in the sidebar and a long tab on Abilities (a long list, to test scrolling).
+    if (q.has('composio')) {
+      const apps = ['Gmail', 'Google Calendar', 'Google Drive', 'Slack', 'GitHub', 'Notion', 'Linear', 'Jira', 'Asana', 'Trello', 'Dropbox', 'Figma', 'Zoom', 'HubSpot', 'Salesforce', 'Stripe', 'Airtable', 'Confluence', 'Todoist', 'Calendly'];
+      const rows = apps.map((a, i) => ({ title: a, text: i % 3 ? 'Connected, 12 tools' : 'Needs sign-in', badge: i % 3 ? 'on' : 'sign in' }));
+      s.pluginUI = {
+        sidebar: [{ plugin: 'composio', id: 'apps', title: 'Apps', pluginName: 'Composio', description: 'Your connected apps, through Composio.', sections: [{ kind: 'list', title: 'Connected apps', rows, empty: 'No apps yet.' }] }],
+        tabs: [{ plugin: 'composio', id: 'tools', page: 'abilities', title: 'Composio tools', pluginName: 'Composio', description: 'Tools every connected app adds.', sections: [{ kind: 'table', columns: ['Tool', 'App', 'Calls'], rows: apps.map((a, i) => [`${a.toLowerCase().replace(/ /g, '_')}_search`, a, String(40 - i)]) }] }],
+        panels: [], buttons: [], settings: [],
+      };
+    }
+    // ?manytabs: six more plugin tabs on Abilities, so the tab row is longer than the window.
+    if (q.has('manytabs')) {
+      s.pluginUI = s.pluginUI ?? { sidebar: [], tabs: [], panels: [], buttons: [], settings: [] };
+      for (let i = 1; i <= 6; i++) s.pluginUI.tabs.push({ plugin: `extra${i}`, id: 'main', page: 'abilities', title: `Plugin ${i} tab`, pluginName: `Plugin ${i}`, description: 'A sample plugin tab.', sections: [{ kind: 'text', text: 'Sample text.' }] });
+    }
     if (q.has('empty')) Object.assign(s, { recent: [], facts: [], commitments: [], jobs: [], skills: [], connections: [], plugins: [], usage: null });
     if (q.has('many')) {
       const things = ['Prefers short answers', 'Drinks oat flat whites', 'Works late on Thursdays', 'Has a cat called Miso', 'Training for a 10k in March', 'Learning Japanese', 'Uses Figma for design', 'Ships on Fridays', 'Allergic to peanuts', 'Sister is called Ana'];
@@ -1781,9 +1999,23 @@
       if (cmd === 'pick_folder') return '/Users/you/Documents/Notes';
       if (cmd !== 'sidecar_send') return null;
       console.log('[preview] would send', JSON.stringify(args.msg));
+      const msg = args.msg ?? {};
+      if (msg.type === 'panel_chat_open') setTimeout(() => window.__panel({ kind: 'chat', event: { type: 'snapshot', model: 'claude-haiku-5-5', provider: 'Anthropic', busy: false, sessions: [{ id: 'preview-session', preview: 'Welcome to Jarvis Chat', lastActiveAt: Date.now(), turns: 2 }], messages: [
+        { id: 'preview-u1', role: 'user', text: 'Can you explain what the AI Elements chat panel supports?' },
+        { id: 'preview-a1', role: 'assistant', text: '## Jarvis Chat\n\nThis panel supports **Markdown**, code blocks, tables, lists and attachments.\n\n| Feature | Support |\n| --- | --- |\n| Markdown | Yes |\n| Images | Preview + attach |\n| Video | Preview + key frames |\n| History | Saved locally |\n\n```js\nconsole.log("Hello, Jarvis!");\n```' }
+      ] } }), 80);
+      if (msg.type === 'panel_chat_send') {
+        setTimeout(() => window.__panel({ kind: 'chat', event: { type: 'assistant-start' } }), 160);
+        setTimeout(() => window.__panel({ kind: 'chat', event: { type: 'assistant-delta', text: `I'm running in the panel's browser preview, so this is a demo reply. In the native app, your message goes to Jarvis's configured AI provider.\n\nYou sent: **${String(msg.text ?? '').slice(0, 200)}**` } }), 420);
+        setTimeout(() => window.__panel({ kind: 'chat', event: { type: 'assistant-done' } }), 620);
+      }
+      if (msg.type === 'panel_chat_new') setTimeout(() => window.__panel({ kind: 'chat', event: { type: 'snapshot', messages: [], busy: false, model: 'claude-haiku-5-5', provider: 'Anthropic', sessions: [] } }), 100);
+      if (msg.type === 'panel_chat_history') setTimeout(() => window.__panel({ kind: 'chat', event: { type: 'history', sessions: [{ id: 'preview-session', preview: 'Welcome to Jarvis Chat', lastActiveAt: Date.now(), turns: 2 }] } }), 100);
+      if (msg.type === 'panel_chat_load') setTimeout(() => window.__panel({ kind: 'chat', event: { type: 'snapshot', messages: [{ id: 'preview-u1', role: 'user', text: 'Can you explain what the AI Elements chat panel supports?' }], busy: false, model: 'claude-haiku-5-5', provider: 'Anthropic', sessions: [] } }), 100);
       // A look change comes back as new state, as from the sidecar, so Jarvis's reaction can be seen.
       if (args.msg?.type === 'copy_problem') setTimeout(() => window.__panel({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }), 150);
       const id = args.msg?.id ?? '';
+      if (id.startsWith('tint:')) { s.tint = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
@@ -1800,6 +2032,8 @@
         setTimeout(() => window.__panel({ kind: 'state', state: s }), 120);
       }
       if (id === 'lite') { s.lite = !s.lite; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (msg.type === 'camera_select') { s.cameraId = msg.id ?? ''; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (msg.type === 'camera_show') setTimeout(() => window.__panel({ kind: 'note', text: 'The webcam viewport opens in the native Jarvis app.' }), 120);
       if (id === 'hybrid') { s.hybrid.on = !s.hybrid.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'backups') { s.fallbacks.on = !s.fallbacks.on; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('effort_')) { const at = id.indexOf(':'); s.efforts[id.slice(7, at)] = id.slice(at + 1); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

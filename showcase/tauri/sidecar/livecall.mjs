@@ -14,8 +14,8 @@ const ERRORS = {
   quota: 'Gemini Live is out of quota for now. Switch to Classic to keep talking?',
   network: "I couldn't reach Gemini Live. Check the internet, or switch to Classic.",
   dropped: 'The Live call dropped. Switch to Classic to keep talking?',
-  mic: "I can't use the microphone for the Live call. Switch to Classic?",
-  mic_permission: "macOS isn't letting me use the microphone for the Live call. Turn on Jarvis in the Privacy settings I just opened, or switch to Classic.",
+  mic: "I can't use the microphone for the Live call. Check your microphone connection and privacy settings, or switch to Classic?",
+  mic_permission: "Jarvis can't access the microphone for the Live call. Allow microphone access in Privacy settings, then try again, or switch to Classic?",
 };
 export const liveErrorText = (reason) => ERRORS[reason] ?? ERRORS.dropped;
 export const SWITCH_TO_CLASSIC = 'Switch to Classic';
@@ -40,6 +40,20 @@ const frameLevel = (data) => {
   return { rms: n ? Math.sqrt(sum / n) : 0, ms: n / 16 };
 };
 
+// The call's mic. A mic that has sent no audio this long after it was asked for has failed: the call says so and offers
+// Classic. The level reaches the screen at most every LEVEL_EVERY_MS (the peak of that stretch) and goes back to zero
+// once no frame has come for LEVEL_IDLE_MS, so the bars settle to idle when the mic stops.
+export const MIC_WAIT_MS = 6000;
+export const LEVEL_EVERY_MS = 50;
+export const LEVEL_IDLE_MS = 300;
+// The states shown while the call is still starting (before its mic has sent a frame).
+const STARTING = new Set(['connecting', 'reconnecting']);
+/**
+ * A frame's loudness on the scale the mic meter uses: 0 at silence (-55 dBFS) to 1 at loud (-15 dBFS). The same scale
+ * as Classic's meter (voice/main.swift and voice-win), so the bars look the same in both modes.
+ */
+export const micLevel = (rms) => (rms > 0 ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 55) / 40)) : 0);
+
 /**
  * makeBrain(emit): a Live brain for one call (async: the key is looked up first). ask: the app's yes/no card.
  * toClassic: switches the voice mode to Classic. anim(name): a tool's tag, as Classic shows it. hangUpHint: how to hang
@@ -55,6 +69,15 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   let turn = null; // her reply on screen: { shown, speech }
   let request; // the request their turn started (newTurn's), for the log
   let speechId = null; // the reply audio playing now
+  // The mic and the states the call shows. micFlowing: this call's mic has sent a frame (the call listens from then on).
+  // sessionState: her last state from Gemini. heardHeld/userSpeaking: their words while her reply is up (held until it
+  // ends, see endTurn), and whether they are still talking. The mic watch and the level sent to the screen.
+  let micFlowing = false, sessionState = 'closed';
+  let heardHeld = null, userSpeaking = false;
+  let micTimer = null, micAt = 0, lastFrameAt = 0, levelAt = 0, levelPeak = 0, levelSent = 0;
+  const HINT = { initializing: 'Live · Starting…', connecting: 'Live · Connecting…', reconnecting: 'Live · Reconnecting…' };
+  const listeningHint = () => `Live · Listening… ${typeof hangUpHint === 'function' ? hangUpHint() : hangUpHint}`.trim();
+  const resetCall = () => { micFlowing = false; sessionState = 'closed'; heardHeld = null; userSpeaking = false; levelPeak = 0; levelSent = 0; };
   let playEnd = 0, wakeAfter = 0; // when her voice received so far ends playing; no wake opens a call before wakeAfter
   let cutId = null, loudMs = 0; // cutId: the reply he cut in on (its late audio is dropped); loudMs: how long he's been loud
   // draw in the call: its lines are said by her after the tool answers, so its overlay segments are held here (by
@@ -79,7 +102,47 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   const flushDraws = () => { for (const id of [...held.keys()]) release(id, false); };
   const holdTimer = (id) => { const h = held.get(id); clearTimeout(h.timer); h.timer = setTimeout(() => release(id, false), holdMs); };
 
-  const capture = (on) => { if (capturing !== on) { capturing = on; send({ type: 'live_capture', on }); } };
+  // The screen's level: the peak of each LEVEL_EVERY_MS stretch, and zero once the mic has been silent for a while.
+  const sendLevel = (v) => { levelSent = v; ui({ kind: 'live', level: Math.round(v * 100) / 100 }); };
+  const startMicWatch = () => {
+    stopMicWatch();
+    micAt = now();
+    micTimer = setInterval(() => {
+      const t = now();
+      if (!micFlowing) {
+        if (brain && t - micAt >= MIC_WAIT_MS) { stopMicWatch(); fail('mic', 'The microphone sent no audio'); }
+        return;
+      }
+      // Frames stopped after they were flowing: the mic was unplugged or taken away. (The mic sends a steady stream even in
+      // silence, so a gap this long isn't quiet; the call says so and offers Classic, instead of listening to nothing.)
+      if (brain && t - lastFrameAt >= MIC_WAIT_MS) { stopMicWatch(); fail('mic', 'The microphone stopped sending audio'); return; }
+      if (levelSent > 0 && t - lastFrameAt >= LEVEL_IDLE_MS) sendLevel(0);
+    }, 100);
+    micTimer.unref?.();
+  };
+  const stopMicWatch = () => {
+    if (micTimer) { clearInterval(micTimer); micTimer = null; }
+    if (levelSent > 0) sendLevel(0);
+    levelPeak = 0;
+  };
+  const feedLevel = (rms) => {
+    const t = now();
+    lastFrameAt = t;
+    levelPeak = Math.max(levelPeak, micLevel(rms));
+    if (!micFlowing) { micFlowing = true; emitState(sessionState); } // the mic's first frame: the call listens now
+    if (t - levelAt >= LEVEL_EVERY_MS) { levelAt = t; sendLevel(levelPeak); levelPeak = 0; }
+  };
+  // Her state as the screen shows it, with the bubble's words for it. Speaking is shown by her voice, not a state.
+  const emitState = (s) => {
+    if (!s || s === 'closed' || s === 'speaking') return;
+    ui({ kind: 'live', state: s, hint: s === 'listening' ? listeningHint() : HINT[s] });
+  };
+  const capture = (on) => {
+    if (capturing === on) return;
+    capturing = on;
+    send({ type: 'live_capture', on });
+    if (on) startMicWatch(); else stopMicWatch();
+  };
   const startTurn = () => {
     if (turn) return;
     turn = { shown: '', speech: speechId };
@@ -90,15 +153,20 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     if (!turn) return;
     ui({ kind: 'agent', e: { type: 'done', speech: turn.speech ?? undefined } });
     turn = null;
+    // Their words held while her reply was up show now, if they are still talking (a cut-in). A reply that ended on its
+    // own had its transcript end first (done), so nothing is held then.
+    if (heardHeld != null) { const t = heardHeld; heardHeld = null; if (userSpeaking) ui({ kind: 'live', heard: t }); }
   };
   const closed = () => {
     flushDraws();
     ready = false; pending = [];
     capture(false);
     ui({ kind: 'speech', stop: true });
+    heardHeld = null; userSpeaking = false; // the call's words end with it
     endTurn();
     speechId = null;
     ui({ kind: 'live', state: 'closed' });
+    resetCall();
   };
 
   function onEvent(me, e) {
@@ -110,9 +178,12 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         return;
       case 'state':
         if (e.state === 'closed') return; // closed() runs once, from hangUp or the error
+        sessionState = e.state;
         if (e.state !== 'connecting') { ready = true; for (const [d, m] of pending.splice(0)) brain?.pushImage(d, m); }
         if (e.state === 'listening') { capture(true); flushDraws(); if (turn && !speechId) endTurn(); }
-        if (e.state !== 'speaking') ui({ kind: 'live', state: e.state, hint: e.state === 'listening' ? `Live · Listening… ${typeof hangUpHint === 'function' ? hangUpHint() : hangUpHint}`.trim() : undefined });
+        // Listening shows only once the mic is really open (its first frame). Until then the call is still starting.
+        if (!micFlowing && !STARTING.has(e.state)) return;
+        emitState(e.state);
         return;
       case 'audio':
         stats.voice++;
@@ -134,12 +205,21 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         ui({ kind: 'speech', stop: true });
         speechId = null;
         endTurn();
+        // They cut in: the bubble listens to them again, and their words come through as they say them.
+        if (micFlowing) ui({ kind: 'live', state: 'interrupted', hint: listeningHint() });
         return;
       case 'caption':
         words[e.who === 'user' ? 'user' : 'jarvis'].text = e.text;
         if (e.done) turnDone(e.who === 'user' ? 'user' : 'jarvis');
-        if (e.who === 'user') stats.heard = Math.max(stats.heard, e.text.length);
-        if (e.who === 'user') { if (!e.done) ui({ kind: 'live', heard: e.text }); return; }
+        if (e.who === 'user') {
+          stats.heard = Math.max(stats.heard, e.text.length);
+          if (e.done) { userSpeaking = false; heardHeld = null; return; }
+          userSpeaking = true;
+          // Her reply is on screen: their words wait for it to end (endTurn), so a transcript of her own voice (no echo
+          // cancellation on Windows) can't take her bubble and cut her answer short.
+          if (turn) heardHeld = e.text; else ui({ kind: 'live', heard: e.text });
+          return;
+        }
         startTurn();
         if (e.text.length > turn.shown.length && e.text.startsWith(turn.shown)) {
           ui({ kind: 'agent', e: { type: 'text', text: e.text.slice(turn.shown.length) } });
@@ -205,13 +285,25 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     get open() { return !!brain || opening; },
     /** Whether a wake word may open a call now: none is open, and her last voice has had time to play out. */
     wakeOk() { return !brain && !opening && now() >= wakeAfter; },
+    /** The mic was switched in Settings: an open call moves to the picked mic (its first frame makes it listen again). */
+    remic() {
+      if (!capturing || !brain) return false;
+      capturing = false; send({ type: 'live_capture', on: false });
+      stopMicWatch();
+      micFlowing = false;
+      capture(true);
+      return true;
+    },
+    /** The reply language was changed in General: an open call takes the new prompt (see live.mjs refresh). */
+    languageChanged() { brain?.refresh?.(); },
     /** Opens the call, or hangs up the open one. */
     async toggle() {
       if (brain) return hangUp('tap');
       if (opening) return hangUp('tap');
       const me = ++call;
       opening = true;
-      ui({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
+      resetCall();
+      ui({ kind: 'live', state: 'initializing', hint: HINT.initializing });
       let b;
       try { b = await makeBrain((e) => onEvent(me, e)); } catch (err) {
         if (me !== call) return;
@@ -234,6 +326,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       brain.pushAudio(data);
       const { rms, ms } = frameLevel(data);
       stats.ms += ms; stats.sq += rms * rms * ms; stats.peak = Math.max(stats.peak, rms);
+      feedLevel(rms);
       if (!speechId) { loudMs = 0; return; }
       loudMs = rms >= cutIn.rms ? loudMs + ms : 0;
       if (loudMs < cutIn.holdMs) return;

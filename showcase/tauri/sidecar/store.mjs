@@ -79,6 +79,41 @@ export async function loadLatestSession() {
   return null;
 }
 
+/** Lists saved conversations for the native Chat panel without exposing their full message bodies. */
+export async function listSessions(limit = 40) {
+  let names = [];
+  try { names = (await fs.readdir(SESSIONS)).filter((n) => SESSION_FILE.test(n)).sort().reverse(); } catch { return []; }
+  const items = [];
+  for (const name of names) {
+    if (items.length >= Math.max(1, Math.min(100, limit))) break;
+    const s = readJson(path.join(SESSIONS, name));
+    if (s?.version !== 1 || !Array.isArray(s.messages) || s.kind === 'intro') continue;
+    const first = s.messages.find((m) => m.role === 'user' && !String(typeof m.content === 'string' ? m.content : '').startsWith(SUMMARY_HEAD));
+    const raw = typeof first?.content === 'string' ? first.content : Array.isArray(first?.content) ? first.content.filter((p) => p?.type === 'text').map((p) => p.text).join(' ') : '';
+    const preview = raw.replace(/^\[[^\]]{5,120}\]\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    items.push({ id: s.id, startedAt: s.startedAt, lastActiveAt: s.lastActiveAt, model: s.model, provider: s.provider, preview: preview || 'Conversation', turns: s.messages.filter((m) => m.role === 'user').length });
+  }
+  return items.sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
+}
+
+/** Loads a particular saved session. The caller still decides whether switching is safe. */
+export async function loadSessionById(id) {
+  if (typeof id !== 'string' || !/^\d{8}-\d{6}-[a-z0-9]{6}$/.test(id)) return null;
+  const s = readJson(path.join(SESSIONS, `${id}.json`));
+  return s?.version === 1 && Array.isArray(s.messages) && s.kind !== 'intro' ? s : null;
+}
+
+/** Returns the archived turns folded out of a session to keep model context small; display-only, never fed back to the model. */
+export async function loadFoldedMessages(id) {
+  if (typeof id !== 'string' || !/^\d{8}-\d{6}-[a-z0-9]{6}$/.test(id)) return [];
+  try {
+    const lines = await fs.readFile(path.join(SESSIONS, `${id}.folded.jsonl`), 'utf8');
+    return lines.split('\n').filter(Boolean).map((line) => {
+      try { const value = JSON.parse(line); const { at, ...message } = value; return message; } catch { return null; }
+    }).filter(Boolean);
+  } catch { return []; }
+}
+
 export const saveSession = (s) => (s?.messages.length ? writeJson(path.join(SESSIONS, `${s.id}.json`), s) : Promise.resolve());
 
 /** Keeps the newest sessions. Only touches files this module names, in this folder. */

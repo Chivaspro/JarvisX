@@ -39,6 +39,9 @@ assert.ok(fs.existsSync(f));
 if (process.platform !== 'win32') assert.equal((fs.statSync(f).mode & 0o777).toString(8), '600', 'private file');
 assert.equal(fs.readdirSync(path.join(dir, 'sessions')).some((n) => n.endsWith('.tmp')), false, 'no temp leftovers');
 assert.equal((await S.loadLatestSession()).id, s.id, 'a conversation quiet for days still resumes');
+assert.equal((await S.loadSessionById(s.id)).id, s.id, 'the Chat panel can reopen a saved conversation');
+assert.ok((await S.listSessions(40)).some((item) => item.id === s.id), 'saved conversations appear in Chat history');
+assert.equal((await S.loadSessionById('invalid-id')), null, 'invalid history ids are rejected');
 
 // Regression: a Get to Know Me chat (newer) replaced the conversation it interrupted after a restart.
 {
@@ -50,7 +53,7 @@ assert.equal((await S.loadLatestSession()).id, s.id, 'a conversation quiet for d
 // Regression: a reply still running when the app restarted (an update) wasn't saved.
 {
   const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), close = side.slice(side.indexOf(".on('close', () => {"));
-  assert.ok(/if \(busy\) syncSession\(\);[\s\S]*flushWrites\(\)/.test(close.slice(0, 400)), 'closing saves a running reply before flushing');
+  assert.ok(/if \(busy \|\| session\) syncSession\(\);[\s\S]*flushWrites\(\)/.test(close.slice(0, 700)), 'closing saves a running reply before flushing');
 }
 
 // corrupt newest session → skipped, kept aside, older one still loads

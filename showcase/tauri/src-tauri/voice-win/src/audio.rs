@@ -54,11 +54,17 @@ pub struct Sink {
     channels: usize,
     mono: Vec<f32>,
     out: Vec<f32>,
+    live: bool,
 }
 
 impl Sink {
     pub fn new(buf: Arc<Mutex<Vec<f32>>>, tx: Sender<Ev>) -> Self {
-        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new() }
+        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live: false }
+    }
+
+    /// Direct microphone audio for Gemini Live: mono 16 kHz PCM frames, never buffered for transcription.
+    pub fn new_live(tx: Sender<Ev>) -> Self {
+        Sink { buf: Arc::new(Mutex::new(Vec::new())), tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live: true }
     }
 
     fn start(&mut self, rate: u32, channels: usize) {
@@ -81,7 +87,15 @@ impl Sink {
         if let Some(r) = self.resampler.as_mut() {
             r.push(&self.mono, &mut self.out);
         }
-        self.buf.lock().unwrap().extend_from_slice(&self.out);
+        if self.live {
+            let pcm = self.out.iter().map(|sample| {
+                let sample = sample.clamp(-1.0, 1.0);
+                if sample <= -1.0 { i16::MIN } else { (sample * i16::MAX as f32).round() as i16 }
+            }).collect::<Vec<_>>();
+            if !pcm.is_empty() { let _ = self.tx.send(Ev::Pcm(pcm)); }
+        } else {
+            self.buf.lock().unwrap().extend_from_slice(&self.out);
+        }
         let _ = self.tx.send(Ev::Level(level));
     }
 }
@@ -335,6 +349,25 @@ mod tests {
         assert_eq!(whole, pieces);
         // A slow sine survives the box filter almost unchanged.
         assert!((whole[8000] - input[24_000]).abs() < 0.01);
+    }
+
+    #[test]
+    fn live_sink_emits_16khz_pcm_without_creating_a_transcription_buffer() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sink = Sink::new_live(tx);
+        sink.start(RATE, 1);
+        sink.feed(&[0.0, 0.5, -0.5]);
+        let mut got_pcm = false;
+        let mut got_level = false;
+        for _ in 0..2 {
+            match rx.recv().unwrap() {
+                Ev::Pcm(samples) => { assert_eq!(samples, vec![0, 16384, -16384]); got_pcm = true; }
+                Ev::Level(_) => got_level = true,
+                _ => panic!("unexpected event from live sink"),
+            }
+        }
+        assert!(got_pcm && got_level);
+        assert!(sink.buf.lock().unwrap().is_empty(), "Live audio must not enter the speech-to-text buffer");
     }
 
     #[test]

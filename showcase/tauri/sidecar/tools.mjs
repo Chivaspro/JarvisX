@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
+import { LANG_CODES } from './language.mjs';
+import { TINTS, resolveTint } from './tints.mjs';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
 import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
@@ -26,6 +28,8 @@ const HOME = os.homedir();
 export const expand = (p) => path.resolve(String(p).replace(/^~(?=$|\/|\\)/, HOME));
 /** A tool's path → itself when it's full (or starts with ~), else joined to dir. */
 export const resolveAt = (p, dir) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(dir, s); };
+// File types a viewport can show, by extension (viewport.js plays the video or shows the picture).
+const MEDIA_TYPES = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + `\n…(${s.length - n} more characters)` : s);
 // windowsHide: no console window flashing up for each command or screenshot on Windows.
 // onLine: called with each line of stderr as it arrives (the hands helper's live progress).
@@ -256,7 +260,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, plugins = null }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, plugins = null, setTint = () => false, setFishVoice = async () => ({ ok: false, error: 'Fish Audio voice changes are unavailable.' }), cameraId = () => '', setJarvisSetting = async () => { throw new Error('Jarvis settings are unavailable.'); } }) {
   // Relative paths (and run_command) start in workdir: ~/Jarvis for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
@@ -838,13 +842,13 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       {
         name: 'read_window',
-        description: "List the buttons, links, fields, checkboxes and other controls in an app's front window (id, role, label, value), plus the text on screen and the text scrolled out of view above and below it, so you can read a whole page without scrolling or a screenshot. Needed before act_in_app steps that use ids. To mark or click something by its visible words you don't need this: use draw or click_text with text. target: 'front', an app name, or 'browser'.",
+        description: "List the buttons, links, fields, checkboxes and other controls in a native app's front window, including Jarvis's own panel (id, role, label, value), plus the text on screen and the text scrolled out of view above and below it, so you can read a whole page without scrolling or a screenshot. Needed before act_in_app steps that use ids. To mark or click something by its visible words you don't need this: use draw or click_text with text. target: 'front', an app name, or 'browser'.",
         parameters: z.object({ target: z.string().optional() }),
         execute: async ({ target = 'front' }) => readWindow(target),
       },
       {
         name: 'act_in_app',
-        description: "Do things in another app for the user: click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. To search a site that has a search page (YouTube, Google, Amazon, Wikipedia…), open its search URL (e.g. https://www.youtube.com/results?search_query=…) instead of typing into its search box, unless the user asks you to use the box: then fill it (fill replaces any old search) and press return. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll: {do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.",
+        description: "Do things in a native app window for the user, including Jarvis's own settings panel: click buttons, fill in forms, pick from dropdowns and date pickers, scroll, and press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. To search a site that has a search page (YouTube, Google, Amazon, Wikipedia…), open its search URL (e.g. https://www.youtube.com/results?search_query=…) instead of typing into its search box, unless the user asks you to use the box: then fill it (fill replaces any old search) and press return. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll: {do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.",
         parameters: z.object({
           target: z.string().optional(),
           steps: z.array(z.object({
@@ -1110,6 +1114,67 @@ A drawing stays until the user clears it or the window changes; your next drawin
         skipped: z.array(z.object({ step: z.number().int(), why: z.string() })).optional(),
       }),
       execute: async (args) => { onPlan(args); return 'ok'; },
+    },
+    {
+      name: 'set_color',
+      description: `Change Jarvis's colour: the light of the look on screen, and the cursor form. Use it when ${userName} asks you to turn a colour ("turn red", "go blue", "make yourself green") or to switch to a mode that has one: "switch to serious mode" is red. color: teal, red, blue, amber, violet, green or white, or a mode name (serious). Then say a few words ("Red it is."); don't list the colours.`,
+      parameters: z.object({ color: z.string().max(60) }),
+      execute: async ({ color }) => {
+        const id = resolveTint(color);
+        if (!id) throw new Error(`Not a colour Jarvis has: "${color}". Use ${TINTS.map(([, n]) => n.toLowerCase()).join(', ')}, or a mode such as serious.`);
+        setTint(id);
+        return `The colour is ${id} now.`;
+      },
+    },
+    {
+      name: 'set_fish_voice',
+      description: `Change Jarvis's Fish Audio voice ID in its own Speaking settings. voice_id must be the 32-character hexadecimal Fish Audio voice ID or its fish.audio/m/<id> link. An empty string restores the current look's built-in voice. Use this only when ${userName} explicitly asks to change or reset Jarvis's Fish Audio voice; do not guess or search for a voice ID. This does not change the voice provider, model or API key.`,
+      parameters: z.object({ voice_id: z.string().max(300) }),
+      execute: async ({ voice_id }) => {
+        const result = await setFishVoice(voice_id);
+        if (!result?.ok) throw new Error(result?.error || 'Could not change the Fish Audio voice ID.');
+        return result.id ? `Saved Fish Audio voice ID ${result.id}.` : `Restored ${result.look || "Jarvis's"} built-in Fish Audio voice.`;
+      },
+    },
+    {
+      name: 'set_jarvis_setting',
+      description: `Change Jarvis's own supported settings in the native app when ${userName} asks. Supported setting values: lite_mode, allow_file_edits, sound_effects, learn_skills, skip_allow_prompts, game_mode, auto_listen, wake_word, open_page, or model. For a toggle, provide enabled true/false. For model, provide the exact connected provider and model ID shown on the Model page. For reply_language, provide languages: the codes (from the Language page: en English, tl Filipino, ceb Cebuano, zh Mandarin, es, fr, de, it, pt, nl, pl, ro, uk, ru, ja, ko, id, ms, jv, vi, th, hi, bn, ta, te, ar, tr) to answer in: one code to answer only in that language, several to answer in whichever they speak, or an empty list to go back to answering in the language they speak. Use it when they ask you to talk, answer or reply only in a language, or to go back to matching their language. Never claim a setting changed unless this tool succeeds.`,
+      parameters: z.object({ setting: z.enum(['lite_mode', 'allow_file_edits', 'sound_effects', 'learn_skills', 'skip_allow_prompts', 'game_mode', 'auto_listen', 'wake_word', 'open_page', 'model', 'reply_language']), enabled: z.boolean().optional(), provider: z.string().max(80).optional(), model: z.string().max(200).optional(), page: z.enum(['model', 'general', 'speaking', 'listening', 'appearance', 'shortcuts', 'secondbrain']).optional(), languages: z.array(z.enum(LANG_CODES)).max(LANG_CODES.length).optional() }),
+      execute: async (args) => setJarvisSetting(args),
+    },
+    {
+      name: 'show_viewport',
+      description: `Put a viewport on the screen: a box that plays a video, shows a picture, or shows ${userName}'s webcam. Use it when ${userName} asks you to play a video, show a picture, or turn the webcam on ("play the video", "show me that picture", "turn on my camera"). kind: video, image or webcam. source: a web address (https://…, including YouTube and Vimeo links) or a file path (~ allowed) for a video or picture; leave it out for the webcam. title: 2 to 5 words for its title bar. The box sizes itself to what it shows and ${userName} can resize it. Then say one short line; don't read the address out.`,
+      parameters: z.object({ kind: z.enum(['video', 'image', 'webcam']), source: z.string().max(2000).optional(), title: z.string().max(60).optional() }),
+      execute: async ({ kind, source, title }) => {
+        if (kind !== 'webcam' && !source) throw new Error('Say what to show: a web address or a file path.');
+        const show = { kind: 'viewport', action: 'show', media: kind, title: String(title ?? '').slice(0, 60), ...(kind === 'webcam' && cameraId() ? { deviceId: cameraId() } : {}) };
+        if (kind === 'webcam') { ui(show); return 'The webcam is on screen.'; }
+        if (/^https?:\/\//i.test(source)) ui({ ...show, url: source });
+        else {
+          // A file on this computer: the same read check as read_file (no secrets), then its bytes go to the box.
+          const file = allowed(checkRead(at(source), HOME));
+          const ext = path.extname(file).toLowerCase();
+          const mediaType = Object.hasOwn(MEDIA_TYPES, ext) ? MEDIA_TYPES[ext] : null;
+          if (!mediaType || (kind === 'video') !== mediaType.startsWith('video/')) throw new Error(`That isn't a ${kind} file I can show.`);
+          const data = await fs.readFile(file);
+          if (data.length > (kind === 'video' ? 25e6 : 10e6)) throw new Error('That file is too big to show on screen (videos up to 25 MB, pictures up to 10 MB).');
+          ui({ ...show, data: data.toString('base64'), mediaType });
+        }
+        return kind === 'video' ? 'The video is playing on screen.' : 'The picture is on screen.';
+      },
+    },
+    {
+      name: 'control_viewport',
+      description: `Pause, resume or toggle the video on screen (the viewport's play and pause). Use it when ${userName} says to pause the video, play it again, resume it, or stop it for now. action: pause, resume or toggle. Then say a few words; there's nothing to read out.`,
+      parameters: z.object({ action: z.enum(['pause', 'resume', 'toggle']) }),
+      execute: async ({ action }) => { ui({ kind: 'viewport', action }); return `The video is ${action === 'pause' ? 'paused' : action === 'resume' ? 'playing' : 'toggled'}.`; },
+    },
+    {
+      name: 'close_viewport',
+      description: `Close the viewport on screen (its video, picture or webcam). Use it when ${userName} says to close it, stop the video, or turn the camera off.`,
+      parameters: z.object({}),
+      execute: async () => { ui({ kind: 'viewport', action: 'close' }); return 'Closed.'; },
     },
     {
       name: 'show_list', description: "Show the user their list on screen (reminders and commitments, Today and Later). Use when they ask to see their list, to-dos or reminders; then answer in a few words, don't read it all out.",

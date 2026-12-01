@@ -18,6 +18,21 @@ import { DEFAULT_LIVE_MODEL } from './voicemode.mjs';
 export const LIVE_IN_RATE = 16000;
 export const LIVE_OUT_RATE = 24000;
 const RETRIES = 3; // reconnects in a row with nothing heard back before giving up
+// A connection that hasn't come up this long is a network failure (the call says so and offers Classic), instead of
+// leaving the call on Connecting for good.
+export const CONNECT_MS = 15000;
+
+/**
+ * A transcript piece joined onto the words heard so far. Gemini sends a piece as the next words (the usual), or as the
+ * whole text so far (a snapshot or a correction). A piece that starts with everything so far is the whole text, so it
+ * replaces what's there and no word is doubled; anything else is the next words.
+ */
+export function joinTranscript(sofar, piece) {
+  const p = String(piece ?? '');
+  if (!p) return sofar;
+  if (!sofar) return p;
+  return p.startsWith(sofar) ? p : sofar + p;
+}
 
 // The real socket, loaded only when a call is made.
 export const geminiConnect = (key, load = () => import('@google/genai')) => async (params) => {
@@ -41,15 +56,26 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
  * key, systemInstruction and tools may be values or functions (read again on every connect, so a reconnect gets
  * fresh context). connect defaults to the real Gemini socket for the key.
  */
-export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect }) {
+export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect, connectTimeoutMs = CONNECT_MS }) {
   let session = null, gen = 0, handle = null, stopped = true, tries = 0;
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
   const live = { state: 'closed' };
-  const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
+  // A refresh asked for mid-turn (a tool's answer still to go out, her reply still playing) waits until she's listening
+  // again, so that answer goes out on this socket before the reconnect replaces it.
+  let refreshWanted = false;
+  const setState = (s) => {
+    if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); }
+    if (s === 'listening' && refreshWanted) queueMicrotask(applyRefresh);
+  };
+  const applyRefresh = () => {
+    if (!refreshWanted || stopped || !session || !handle || live.state !== 'listening') return;
+    refreshWanted = false;
+    open(true);
+  };
   // Hangs up: the session is closed and anything still arriving from it is ignored.
   const hangUp = () => {
-    stopped = true; gen++;
+    stopped = true; gen++; refreshWanted = false;
     try { session?.close(); } catch {}
     session = null;
   };
@@ -95,7 +121,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
       setState('listening');
     }
     if (c.inputTranscription?.text) {
-      heard += c.inputTranscription.text;
+      heard = joinTranscript(heard, c.inputTranscription.text);
       emit({ type: 'caption', who: 'user', text: heard, done: false });
     }
     for (const p of c.modelTurn?.parts ?? []) {
@@ -108,7 +134,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     // Thinking starts with her first output that isn't already her voice (or a tool call), never while they still talk.
     if (live.state === 'listening' && (c.modelTurn?.parts?.length || c.outputTranscription?.text)) setState('thinking');
     if (c.outputTranscription?.text) {
-      said += c.outputTranscription.text;
+      said = joinTranscript(said, c.outputTranscription.text);
       emit({ type: 'caption', who: 'jarvis', text: said, done: false });
     }
     if (c.turnComplete) { endTurn(); setState('listening'); }
@@ -128,11 +154,12 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     let ready = false; // until connect() returns, a failure comes back as its error, not as a close
     session = null;
     try { old?.close(); } catch {}
-    if (!resuming) setState('connecting');
+    setState(resuming ? 'reconnecting' : 'connecting');
     const k = val(key);
     if (!k) return fail('key', 'No Gemini key: add one on the keys card');
+    let timer = null, late = false;
     try {
-      const s = await (connect ?? geminiConnect(k))({
+      const attempt = Promise.resolve((connect ?? geminiConnect(k))({
         model,
         config: config(),
         callbacks: {
@@ -140,11 +167,17 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
           onerror: () => {}, // a close always follows; that's where it's handled
           onclose: (e) => { if (ready && g === gen && !stopped) onClose(e); },
         },
-      });
+      }));
+      // Timed out: the attempt may still come up later, and then it is closed at once rather than left open.
+      attempt.then((late_s) => { if (late) { try { late_s.close(); } catch {} } }, () => {});
+      const timeout = new Promise((_, rej) => { timer = setTimeout(() => { late = true; rej(new Error('Timed out connecting to Gemini Live')); }, connectTimeoutMs); });
+      const s = await Promise.race([attempt, timeout]);
+      clearTimeout(timer);
       if (g !== gen || stopped) { try { s.close(); } catch {} return; }
       session = s; ready = true;
       setState('listening');
     } catch (err) {
+      clearTimeout(timer);
       if (g !== gen || stopped) return;
       fail(reasonFor(err?.message) ?? 'network', err?.message);
     }
@@ -168,6 +201,16 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     pushImage(data, mimeType = 'image/png') { send('sendRealtimeInput', { video: { data: b64(data), mimeType } }); },
     /** A line of text for her to take in and answer (e.g. a background agent's news). */
     pushNote(text) { send('sendRealtimeInput', { text: String(text) }); },
+    /**
+     * The prompt changed (the reply language in General): the next connect reads it again. Reconnects with the
+     * resumption handle so the call goes on; the reconnect waits for a turn to end. Without a handle there is nothing
+     * to resume, so the new prompt simply applies from the next call.
+     */
+    refresh() {
+      if (stopped || !handle) return;
+      refreshWanted = true;
+      applyRefresh();
+    },
     /** Tool results: [{id, name, response}] with the ids from toolCall. */
     respond(functionResponses) { send('sendToolResponse', { functionResponses }); },
   });

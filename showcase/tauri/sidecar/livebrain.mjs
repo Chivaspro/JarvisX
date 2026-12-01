@@ -12,8 +12,15 @@ import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
+import { hasReplyLangs } from './language.mjs';
 
-export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
+// The guidance every call gets. The language sentence after it is for 'auto' only: a chosen language (General → Language)
+// replaces it with its own rule in the prompt (language.mjs), so 'reply in the language they're speaking' never undoes it.
+const LIVE_BASE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). `;
+
+const AUTO_LANGUAGE = `Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
+export const LIVE_GUIDANCE = `${LIVE_BASE}${AUTO_LANGUAGE}`;
+
 
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
 export function liveDeclarations(tools, slow = SLOW_TOOLS) {
@@ -49,14 +56,18 @@ export const langLine = (code) => {
  * is named in the prompt. Native-audio Live models take their language from the conversation and the system
  * instruction (the Live API guide), so it isn't sent as speechConfig.languageCode.
  */
-export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', ...liveOpts }) {
+export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', replyLang = [], ...liveOpts }) {
   const running = new Map(); // call id → AbortController
   const held = []; // agent news waiting for a quiet moment
   const quiet = () => live.state === 'listening' && !running.size;
   const flush = () => { while (held.length && quiet()) live.pushNote(held.shift()); };
   const live = createLive({
     ...liveOpts,
-    systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(speechLang))}`,
+    // A forced reply language (replyLang, read on every connect) replaces the 'auto' sentence and the speech locale line.
+    systemInstruction: () => {
+      const lang = val(replyLang);
+      return hasReplyLangs(lang) ? `${val(system) ?? ''}\n\n${LIVE_BASE.trimEnd()}` : `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(speechLang))}`;
+    },
     tools: () => liveDeclarations(val(tools), slow),
     emit: (e) => {
       if (e.type === 'toolCall') return batch(e.calls);
@@ -123,5 +134,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
     news(text) { held.push(String(text)); flush(); },
     pushAudio: (pcm) => live.pushAudio(pcm),
     pushImage: (data, mimeType) => live.pushImage(data, mimeType),
+    /** The prompt changed (the reply language): the call reconnects so the next connect reads it (see live.mjs refresh). */
+    refresh: () => live.refresh(),
   };
 }

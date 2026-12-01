@@ -21,10 +21,17 @@
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
   // ---------- look ----------
-  const INK = '#dcfff6', ACCENT = '#78ffe2';
+  let INK = '#dcfff6', ACCENT = '#78ffe2';
   // The LED levels JARVIS is drawn in (12-sidekick.js), level 0 never drawn here: the capsule is the dark.
-  const PAL = [null, 'rgb(14,92,96)', 'rgb(40,196,184)', 'rgb(120,255,226)', 'rgb(230,255,250)'];
+  let PAL = [null, 'rgb(14,92,96)', 'rgb(40,196,184)', 'rgb(120,255,226)', 'rgb(230,255,250)'];
   const L = PAL.length - 1;
+  const rgb = (v) => `rgb(${v.map((n) => Math.round(n)).join(',')})`;
+  const setTint = (pal) => {
+    if (!Array.isArray(pal) || pal.length < 5) return;
+    INK = rgb(pal[4]); ACCENT = rgb(pal[3]);
+    PAL = [null, ...pal.slice(1).map(rgb)];
+  };
+  setTint(R.tintPalette ?? R.tints?.teal);
   // Fillet where the capsule meets the top edge, flowing into the screen like the notch's own corners.
   const FILLET = 9;
   // Compact: the notch plus a wing either side for the globe and the status. Open: wide enough to read.
@@ -34,14 +41,14 @@
   const DROP_ROW = 40, GAP = 15;
 
   const css = `
-.nc { --ink: ${INK}; --ink-2: rgba(220,255,246,.62); --ink-3: rgba(220,255,246,.38); --accent: ${ACCENT};
+.nc { --ink-2: rgba(var(--ink-rgb),.68); --ink-3: rgba(var(--ink-rgb),.42);
   --w: 180px; --h: 32px; --r: 0px; --f: ${FILLET}px;
-  --y: 0px; --gl: .4; --gr: .4; --glow-a: #6fd6ff; --glow-b: #2a6bff;
+  --y: 0px; --gl: .4; --gr: .4; --glow-a: var(--accent-hi); --glow-b: var(--accent);
   position: fixed; top: var(--y); left: 50%; z-index: 9; box-sizing: border-box; width: var(--w); height: var(--h);
   transform-origin: 50% 0;
   /* Centred by its left edge (the host sets it from var(--w)), never a percentage translate: WebKit freezes those at
      the size an animation started at, so it came out off-centre. Squash and hover scale are set by the frame loop for
-     the same reason (no animation handed to the GPU). */ background: #000; color: var(--ink); border-radius: 0 0 var(--r) var(--r);
+     the same reason (no animation handed to the GPU). */ background: var(--bg); color: var(--ink); border-radius: 0 0 var(--r) var(--r);
   font: 400 12.5px/20px "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace;
   pointer-events: none; visibility: hidden; contain: layout style;
   transition: --w .46s cubic-bezier(.22, 1, .36, 1), --h .4s cubic-bezier(.22, 1, .36, 1), --r .4s cubic-bezier(.22, 1, .36, 1),
@@ -58,8 +65,8 @@
   top .42s cubic-bezier(.6, 0, .8, .35) .08s; }
 /* Drop: a floating pill, no fillets (the neck joins it to the notch instead), a shadow to lift it off the page. */
 .nc.drop::before, .nc.drop::after { display: none; }
-.nc.drop { background: #000; border-radius: var(--r); }
-.nc.drop.compact, .nc.drop.full { box-shadow: 0 12px 32px rgba(0, 0, 0, .34), 0 2px 6px rgba(0, 0, 0, .3), 0 0 0 1px rgba(120, 190, 255, .07); }
+.nc.drop { background: var(--bg); border-radius: var(--r); }
+.nc.drop.compact, .nc.drop.full { box-shadow: 0 12px 32px rgba(0, 0, 0, .34), 0 2px 6px rgba(0, 0, 0, .3), 0 0 0 1px rgba(var(--accent-rgb), .08); }
 .nc.drop.hot { cursor: pointer; }
 .nc.drop.full.hot { cursor: default; }
 /* Drop: the name on the left glow, the globe in the middle like a camera lens, the status on the right glow. */
@@ -71,8 +78,8 @@
    text keeps its final width, so it doesn't re-wrap while the card grows. */
 .nc.drop .nc-body { --cw: var(--w); top: 0; left: calc(50% - var(--cw) / 2); right: auto; width: var(--cw); padding: 14px 20px 16px;
   height: var(--row); overflow: hidden; box-sizing: border-box; opacity: 0;
-  background: #000; border-radius: 22px; pointer-events: none;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, .34), 0 2px 6px rgba(0, 0, 0, .3), 0 0 0 1px rgba(120, 190, 255, .07), inset 0 1px 0 rgba(255, 255, 255, .06);
+  background: var(--panel); border-radius: 22px; pointer-events: none;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .34), 0 2px 6px rgba(0, 0, 0, .3), 0 0 0 1px rgba(var(--accent-rgb), .08), inset 0 1px 0 rgba(255, 255, 255, .06);
   transition: opacity .12s ease .2s, --cw .32s cubic-bezier(.4, 0, .2, 1), height .3s cubic-bezier(.4, 0, .2, 1), top .32s cubic-bezier(.4, 0, .2, 1); }
 .nc.drop.full .nc-body { --cw: var(--bw, 440px); top: calc(var(--row) + 8px); height: var(--bh, auto); opacity: 1; pointer-events: auto;
   transition: opacity .1s ease, --cw .44s cubic-bezier(.22, 1, .36, 1), height .4s cubic-bezier(.22, 1, .36, 1), top .52s cubic-bezier(.3, 1.25, .5, 1); }
@@ -80,14 +87,14 @@
 .nc.drop .nc-text { width: calc(var(--bw, 440px) - 40px + var(--sb)); }
 /* The pill (its black, glow and contents) stays above the card while it slides out from under it. */
 .nc.drop .nc-skin, .nc.drop .nc-row { z-index: 1; }
-.nc.drop .nc-skin { background: #000; }
-.nc.drop .nc-globe { width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle, #0b1626 0, #000 72%);
-  box-shadow: 0 0 0 2px #070a12, 0 0 0 3.5px rgba(255, 255, 255, .08), inset 0 0 6px #000; }
+.nc.drop .nc-skin { background: var(--bg); }
+.nc.drop .nc-globe { width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle, var(--panel) 0, var(--bg) 72%);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px rgba(255, 255, 255, .08), inset 0 0 6px #000; }
 
 /* The concave corners either side, so the capsule flows out of the top edge instead of sitting under it. */
 .nc::before, .nc::after { content: ""; position: absolute; top: 0; width: var(--f); height: var(--f); pointer-events: none; }
-.nc::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), #000 var(--f)); }
-.nc::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), #000 var(--f)); }
+.nc::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), var(--bg) var(--f)); }
+.nc::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), var(--bg) var(--f)); }
 /* The skin: light blooming in from both ends, and on the drop pill a glassy top highlight. */
 .nc-skin { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .3s ease .14s; }
 .nc.compact .nc-skin, .nc.full .nc-skin { opacity: 1; }
@@ -95,14 +102,14 @@
 /* Notch style: the light fills the whole outline, the flares where it meets the top edge included (the skin reaches
    over them and is cut to the outline: flares, sides, rounded bottom corners). Above the flares' own black. */
 .nc:not(.drop) .nc-skin { left: calc(-1 * var(--f)); right: calc(-1 * var(--f)); border-radius: 0; z-index: 1;
-  -webkit-mask: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), #000 var(--f)) 0 0 / var(--f) var(--f) no-repeat,
-    radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), #000 var(--f)) 100% 0 / var(--f) var(--f) no-repeat,
+  -webkit-mask: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), var(--bg) var(--f)) 0 0 / var(--f) var(--f) no-repeat,
+    radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), var(--bg) var(--f)) 100% 0 / var(--f) var(--f) no-repeat,
     linear-gradient(#000, #000) var(--f) 0 / calc(100% - 2 * var(--f)) calc(100% - var(--r) + 1px) no-repeat,
     linear-gradient(#000, #000) calc(var(--f) + var(--r)) 100% / calc(100% - 2 * var(--f) - 2 * var(--r)) var(--r) no-repeat,
     radial-gradient(circle at 100% 0, #000 calc(var(--r) - .5px), transparent var(--r)) var(--f) 100% / var(--r) var(--r) no-repeat,
     radial-gradient(circle at 0 0, #000 calc(var(--r) - .5px), transparent var(--r)) calc(100% - var(--f)) 100% / var(--r) var(--r) no-repeat;
-  mask: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), #000 var(--f)) 0 0 / var(--f) var(--f) no-repeat,
-    radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), #000 var(--f)) 100% 0 / var(--f) var(--f) no-repeat,
+  mask: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), var(--bg) var(--f)) 0 0 / var(--f) var(--f) no-repeat,
+    radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), var(--bg) var(--f)) 100% 0 / var(--f) var(--f) no-repeat,
     linear-gradient(#000, #000) var(--f) 0 / calc(100% - 2 * var(--f)) calc(100% - var(--r) + 1px) no-repeat,
     linear-gradient(#000, #000) calc(var(--f) + var(--r)) 100% / calc(100% - 2 * var(--f) - 2 * var(--r)) var(--r) no-repeat,
     radial-gradient(circle at 100% 0, #000 calc(var(--r) - .5px), transparent var(--r)) var(--f) 100% / var(--r) var(--r) no-repeat,
@@ -159,7 +166,7 @@
 .nc-goo .g-layer { position: absolute; inset: 0; }
 .nc-goo .g-fill { filter: url(#nc-fill-f); }
 .nc-goo .g-rim, .nc-goo .g-drop { display: none !important; }
-.nc-goo i { position: absolute; display: block; background: #000; }
+.nc-goo i { position: absolute; display: block; background: var(--bg); }
 .nc-goo .g-notch { border-radius: 0 0 14px 14px; }
 .nc-goo .g-drop { border-radius: 50%; }
 .nc-goo .g-tongue { border-radius: 0 0 50% 50% / 0 0 16px 16px; }
@@ -175,11 +182,11 @@
    system draws it over the content (macOS's default) or beside it; the words keep the same width either way. */
 .nc-text { --sb: 12px; margin: 0 calc(-1 * var(--sb)) 0 0; padding-right: var(--sb); box-sizing: border-box; scrollbar-gutter: stable;
   max-height: ${MAX_BODY}px; overflow: hidden auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink);
-  scrollbar-width: thin; scrollbar-color: rgba(120,255,226,.35) transparent;
+  scrollbar-width: thin; scrollbar-color: rgba(var(--accent-rgb),.35) transparent;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%); }
 /* Long replies scroll (wheel or trackpad); the edges fade only where there's more to see. */
 .nc-text::-webkit-scrollbar { width: 6px; }
-.nc-text::-webkit-scrollbar-thumb { background: rgba(120,255,226,.35); border-radius: 3px; }
+.nc-text::-webkit-scrollbar-thumb { background: rgba(var(--accent-rgb),.35); border-radius: 3px; }
 .nc-text::-webkit-scrollbar-track { background: transparent; }
 .nc-text.top { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent 100%); }
 .nc-text.end { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px); }
@@ -189,7 +196,7 @@
 .nc-line:dir(rtl) { font-family: "Jarvis Arabic RTL", "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
 .nc-choices { display: flex; gap: 8px; margin-top: 12px; }
 .nc-choices button { font: inherit; letter-spacing: inherit; border-radius: 999px; padding: 4px 14px; cursor: pointer;
-  border: 1px solid rgba(120,255,226,.45); background: transparent; color: var(--ink); }
+  border: 1px solid rgba(var(--accent-rgb),.45); background: transparent; color: var(--ink); }
 .nc-choices button:first-child { background: var(--accent); border-color: var(--accent); color: #000; }
 .nc-choices button.sel { outline: 2px solid var(--ink); outline-offset: 2px; }
 .nc-choices button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
@@ -554,7 +561,8 @@
       }
     } else {
       // Listening: no samples from the mic here, so a wave whose height is the mic's level.
-      const a = st.mode === 'listen' ? 0.15 + st.mic * 0.85 : 0;
+      // At silence the wave lies almost flat (idle); it rises with the mic's level, so it only moves when there's sound.
+      const a = st.mode === 'listen' ? 0.03 + st.mic * 0.97 : 0;
       for (let i = 0; i < PTS; i++) {
         const x = i / PTS, target = a * (0.6 * Math.sin(x * 13 + t * 7.3) + 0.4 * Math.sin(x * 29 - t * 11.1));
         wv[i] += (target - wv[i]) * 0.3;
@@ -773,6 +781,7 @@
   };
   R.notch = {
     enabled: false,
+    setTint,
     get style() { return drop() ? 'drop' : 'spread'; },
     // The name on the capsule: the look's own (JARVIS, Sarah, …).
     set name(v) { $('.nc-mark').textContent = String(v || 'JARVIS'); if (st.open) apply(shape); },
@@ -803,6 +812,8 @@
     yieldTo(words) { st.folded = true; st.lingerAt = 0; setMode('tool', words || 'Showing you'); show(); refit(); },
     // A new request: clears the last reply, then thinks.
     begin() { fresh(); this.think(); },
+    // A status while the call starts or comes back (Starting, Connecting, Reconnecting): not listening yet.
+    status(words) { fresh(); setMode('think', words); render(); show(); },
     think(text) {
       if (closing() || st.lingerAt) fresh();
       st.lingerAt = 0;

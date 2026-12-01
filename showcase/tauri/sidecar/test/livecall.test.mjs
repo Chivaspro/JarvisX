@@ -53,8 +53,10 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   await until(() => t.calls.length === 1);
   assert.equal(call.open, true);
   assert.deepEqual(sends.filter((m) => m.type === 'live_capture'), [{ type: 'live_capture', on: true }]);
-  assert.ok(uis.some((m) => m.kind === 'live' && m.state === 'listening' && /Live/.test(m.hint) && /hang up/.test(m.hint)));
+  assert.ok(uis.some((m) => m.kind === 'live' && m.state === 'initializing' && m.hint === 'Live · Starting…'), 'Initializing shows at once');
+  assert.ok(!uis.some((m) => m.kind === 'live' && m.state === 'listening'), 'not Listening until the mic is really open');
   call.pcm('AQACAA==');
+  assert.ok(uis.some((m) => m.kind === 'live' && m.state === 'listening' && /Live/.test(m.hint) && /hang up/.test(m.hint)), 'Listening once the mic sends audio');
   assert.deepEqual(t.calls[0].sent.at(-1), { realtime: { audio: { data: 'AQACAA==', mimeType: 'audio/pcm;rate=16000' } } });
   await call.toggle();
   assert.equal(call.open, false);
@@ -368,7 +370,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(menuBranch, /liveCall\.hangUp\('switch'\)[^]*saveConfig\(\)/, 'hangs up before saving the new mode');
   assert.match(menuBranch, /voiceConfig\(\)/);
   assert.match(src, /m\.type === 'system_sleep'\) liveCall\.hangUp\('sleep'\)/);
-  assert.match(src, /\.on\('close', \(\) => \{[^]{0,200}liveCall\.hangUp\('quit'\)/);
+  assert.match(src, /\.on\('close', \(\) => \{[^]{0,400}liveCall\.hangUp\('quit'\)/);
   assert.match(src, /type: 'voice_config',[^\n]*live: voiceModeOf\(config\) === 'live'/);
   assert.match(src, /m\.type === 'live_toggle'\) \{ if \(voiceModeOf\(config\) === 'live'\)/, 'a tap only calls in Live mode');
   // "Hey Jarvis" in Live (wake word on): the helper reports live_wake, which opens a call like a tap when none is
@@ -383,11 +385,18 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(voiceRs, /Some\("live_wake"\) => Some\(json!\(\{ "type": "live_wake" \}\)\)/, 'Rust passes live_wake on to the sidecar');
   assert.match(src, /m\.type === 'live_hangup'\) \{ if \(!liveCall\.hangUp\(m\.via === 'esc' \? 'esc' : 'tap'\)\) ui\(\{ kind: 'live', state: 'closed' \}\); \}/,
     "the overlay's Esc hangs up through the same path, and with no call left (a respawned sidecar) it still tells the overlay the call is closed so Esc is let go");
-  // Live mode starts the helper even with Classic talking off (macOS: the only helper with a Live mic).
-  assert.match(src, /const liveTalk = \(\) => MAC && voiceModeOf\(config\) === 'live';/);
+  // Live mode starts the helper even with Classic talking off (macOS and Windows have direct Live mic capture).
+  assert.match(src, /const liveTalk = \(\) => \(MAC \|\| WIN\) && voiceModeOf\(config\) === 'live';/);
   assert.match(src, /type: 'voice_config', enabled: VOICE_OK && \(liveTalk\(\) \|\| \(config\.voice && voiceReady\(\)\)\),/);
   // One source for the helper's live mode: voice_config. A restarted helper is sent the whole config again.
   assert.match(src, /m\.type === 'voice_ready'\) \{[^\n]*voiceConfig\(\);/);
+  const winVoice = fs.readFileSync(new URL('../../src-tauri/voice-win/src/main.rs', import.meta.url), 'utf8');
+  const winAudio = fs.readFileSync(new URL('../../src-tauri/voice-win/src/audio.rs', import.meta.url), 'utf8');
+  assert.match(winVoice, /Some\("live_mode"\) => self\.set_live_mode/);
+  assert.match(winVoice, /Some\("live_capture"\) => self\.set_live_capture/);
+  assert.match(winVoice, /Ev::Pcm\(samples\)[^]*BASE64\.encode\(bytes\)/, 'Windows forwards raw PCM frames instead of transcribed text');
+  assert.match(winAudio, /pub fn new_live[^]*self\.tx\.send\(Ev::Pcm\(pcm\)\)/, 'Live audio bypasses the transcription buffer');
+  assert.match(src, /process\.platform === 'win32' && config\.liveVoiceWindowsReady !== true[^]*config\.voiceMode = 'live'/, 'Windows first launch selects speech-to-speech Live once');
   assert.doesNotMatch(src, /type: 'live_mode'/);
   const rust = fs.readFileSync(new URL('../../src-tauri/src/main.rs', import.meta.url), 'utf8');
   assert.doesNotMatch(rust, /Some\("live_mode"\)/, 'Rust has no separate live_mode message');
@@ -397,6 +406,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   const lp = src.slice(src.indexOf('const livePrompt = '), src.indexOf('return { turn, memory };', src.indexOf('const livePrompt = ')));
   assert.match(lp, /const livePrompt = \(context = '', \{ live = false \} = \{\}\) => \{/);
   assert.match(lp, /if \(!live\) lastFactIds = facts\.map/);
+  assert.match(src, /a tap of \$\{talkWords\(\)\} starts or ends the call/);
   assert.match(lp, /\$\{live \? LIVE_VOICE_LINE\(\) : VOICE_OK \? `- Voice: /, 'Live has its own Voice line');
   assert.match(src, /toClassic: \(\) => switchVoiceMode\('classic'\),/, "the error card's Switch to Classic is the same switch");
   // One path starts a request in both modes: Classic per message, Live per turn of theirs in the call.

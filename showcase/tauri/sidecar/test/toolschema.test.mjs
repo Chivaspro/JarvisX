@@ -12,6 +12,30 @@ assert.ok(tools.some((t) => t.name === 'start_focus') && tools.some((t) => t.nam
 for (const n of ['schedule_job', 'update_job', 'list_jobs', 'use_skill', 'save_skill', 'forget_skill', 'install_skill']) assert.ok(tools.some((t) => t.name === n), n);
 assert.ok(!createTools({ allowActions: false, ui: () => {}, ask: async () => false, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test' }).tools.some((t) => t.name === 'schedule_job'), 'no job tools without jobs (background agents)');
 
+// Jarvis can change its own Fish Audio voice through the sidecar setting path, without writing config files.
+{
+  const seen = [];
+  const own = createTools({ allowActions: false, ui: () => {}, ask: async () => false, openUrl: noop, onCommitments: noop, showList: noop,
+    fmtWhen: String, commitmentsText: () => '', userName: 'Test', setFishVoice: async (value) => { seen.push(value); return { ok: true, id: value ? '0123456789abcdef0123456789abcdef' : '', look: 'Jarvis' }; } });
+  const set = own.tools.find((t) => t.name === 'set_fish_voice');
+  assert.ok(set, 'Fish Audio voice setting is exposed as an agent tool');
+  const schema = resolveToolSchema(set);
+  assert.equal(schema.properties.voice_id.type, 'string');
+  assert.equal(schema.properties.voice_id.maxLength, 300);
+  assert.match(set.description, /32-character hexadecimal Fish Audio voice ID/);
+  assert.match(set.description, /empty string restores the current look's built-in voice/);
+  const id = '0123456789abcdef0123456789abcdef';
+  assert.match(await set.execute({ voice_id: id }), /Saved Fish Audio voice ID/);
+  assert.equal(seen[0], id, 'the exact ID is passed to the validated native setter');
+  assert.match(await set.execute({ voice_id: '' }), /Restored Jarvis's built-in Fish Audio voice/);
+  assert.equal(seen[1], '', 'an empty ID requests the built-in look voice');
+
+  const failed = createTools({ allowActions: false, ui: () => {}, ask: async () => false, openUrl: noop, onCommitments: noop, showList: noop,
+    fmtWhen: String, commitmentsText: () => '', userName: 'Test', setFishVoice: async () => ({ ok: false, error: 'Invalid Fish Audio voice ID.' }) })
+    .tools.find((t) => t.name === 'set_fish_voice');
+  await assert.rejects(failed.execute({ voice_id: 'not-a-voice' }), /Invalid Fish Audio voice ID/);
+}
+
 // Connections' tools (mcp.mjs) are checked with the rest.
 {
   const { createMcpTools } = await import('../mcp.mjs');

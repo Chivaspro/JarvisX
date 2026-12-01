@@ -1,12 +1,54 @@
 #!/bin/bash
-# Syncs the shared web files into dist/, then bundles with the Tauri CLI.
+# Installs/builds the React + shadcn UI, syncs shared web files into dist/, then bundles with Tauri.
 # ./build.sh        release bundle (Jarvis.app on macOS, the installer on Windows, .AppImage/.deb/.rpm on Linux)
 # ./build.sh dev    debug binary only, faster
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# Install and build the React/Tailwind UI island used by Appearance → Color. Keep this
+# workspace isolated so the classic desktop canvas and media overlays remain untouched.
+REACT_UI_DIR="$(cd ../react-ui && pwd)"
+if ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1; then
+  echo "Node.js and npm are required to install and build the React UI." >&2
+  exit 1
+fi
+
+# Install React, Tailwind, Vite, TypeScript, Markdown/GFM rendering, and the UI workspace dependencies.
+echo "[JarvisX] Installing React UI dependencies..."
+npm install --prefix "$REACT_UI_DIR" --no-audit --no-fund
+
+# Generate the requested shadcn components only when they are absent. This keeps
+# customized component files intact on later builds and makes this step idempotent.
+SHADCN_COMPONENTS=(dialog dropdown-menu accordion input input-group textarea scroll-area separator collapsible tooltip popover hover-card badge skeleton attachment)
+MISSING_SHADCN_COMPONENTS=()
+for component in "${SHADCN_COMPONENTS[@]}"; do
+  if [ ! -f "$REACT_UI_DIR/src/components/ui/$component.tsx" ]; then
+    MISSING_SHADCN_COMPONENTS+=("$component")
+  fi
+done
+
+if [ "${#MISSING_SHADCN_COMPONENTS[@]}" -gt 0 ]; then
+  echo "[JarvisX] Installing missing shadcn components: ${MISSING_SHADCN_COMPONENTS[*]}"
+  (
+    cd "$REACT_UI_DIR"
+    npx --yes shadcn@latest add --yes "${MISSING_SHADCN_COMPONENTS[@]}"
+  )
+  # The CLI may add component-specific packages to package.json. Sync the lockfile
+  # and node_modules before the TypeScript/Vite build.
+  npm install --prefix "$REACT_UI_DIR" --no-audit --no-fund
+else
+  echo "[JarvisX] shadcn components are already present."
+fi
+
+echo "[JarvisX] Building React/Tailwind UI..."
+npm run build --prefix "$REACT_UI_DIR"
+
+# Only replace Tauri's dist directory after the React UI build has succeeded.
 rm -rf dist && mkdir -p dist
 cp ../desktop.html dist/
 cp -R ../jarvis ../onboarding ../panel dist/
+mkdir -p dist/react-ui
+cp -R "$REACT_UI_DIR/dist" dist/react-ui/
 ../tauri/sidecar/bundle.sh
 # Ship a Node.js runtime with the app, for the target being built (--target <triple>, else this machine).
 TARGET=""; prev=""; for a in "$@"; do [ "$prev" = "--target" ] && TARGET="$a"; prev="$a"; done

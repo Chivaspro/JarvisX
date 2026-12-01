@@ -39,14 +39,18 @@ const ONBOARDING_LABEL: &str = "onboarding";
 const PANEL_LABEL: &str = "panel";
 /// When the panel last hid because it lost focus: a click on the icon that caused it mustn't reopen it.
 static PANEL_BLURRED: Mutex<Option<Instant>> = Mutex::new(None);
+/// A deliberate native drag temporarily blurs the overlay; don't interpret that as a dismiss.
+static PANEL_DRAGGING: AtomicBool = AtomicBool::new(false);
+/// Invalidates the drag timeout when pointer-up is received.
+static PANEL_DRAG_GEN: AtomicUsize = AtomicUsize::new(0);
 /// Counts opens, so a close that's still playing its animation can tell it was opened again and stay up.
 static PANEL_GEN: AtomicUsize = AtomicUsize::new(0);
 /// The close animation is playing (the window is still on screen, but on its way out).
 static PANEL_CLOSING: AtomicBool = AtomicBool::new(false);
 /// How long the panel's close animation runs (panel.css: --shut).
 const PANEL_SHUT_MS: u64 = 150;
-/// The panel sits above the icon (a taskbar at the bottom), so it opens from its bottom edge.
-static PANEL_FROM_BOTTOM: AtomicBool = AtomicBool::new(false);
+/// The panel opens from its bottom edge because it is anchored at the bottom-right of the usable screen.
+static PANEL_FROM_BOTTOM: AtomicBool = AtomicBool::new(true);
 
 fn panel_open_js() -> String {
     format!("window.__panelOpen&&__panelOpen({})", PANEL_FROM_BOTTOM.load(Ordering::SeqCst))
@@ -577,10 +581,38 @@ fn guide_aside(app: AppHandle, on: bool) {
     }
 }
 
-/// The guide hides its title bar, so its top strip calls this to move the window.
+/// A frameless window's header calls this only after the pointer has moved beyond its click slop.
+/// Native drag can briefly emit Focused(false); mark that blur as intentional so the panel stays open.
 #[tauri::command]
 fn drag_window(window: WebviewWindow) {
-    let _ = window.start_dragging();
+    let is_panel = window.label() == PANEL_LABEL;
+    let drag_gen = if is_panel {
+        PANEL_DRAGGING.store(true, Ordering::SeqCst);
+        PANEL_DRAG_GEN.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        0
+    };
+    if let Err(e) = window.start_dragging() {
+        if is_panel { PANEL_DRAGGING.store(false, Ordering::SeqCst); }
+        eprintln!("window drag failed: {e}");
+        return;
+    }
+    if is_panel {
+        // Safety release in case the webview doesn't receive pointer-up after the OS drag loop.
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(20));
+            if PANEL_DRAG_GEN.load(Ordering::SeqCst) == drag_gen {
+                PANEL_DRAGGING.store(false, Ordering::SeqCst);
+            }
+        });
+    }
+}
+
+/// The panel's pointer-up ends the intentional-drag focus exemption.
+#[tauri::command]
+fn panel_drag_end() {
+    PANEL_DRAG_GEN.fetch_add(1, Ordering::SeqCst);
+    PANEL_DRAGGING.store(false, Ordering::SeqCst);
 }
 
 /// Screen Recording only takes effect after a relaunch. The guide reopens on the same step after.
@@ -778,6 +810,9 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
                         if let tauri::WindowEvent::Focused(false) = e {
+                            // start_dragging() may briefly take native focus during a deliberate move.
+                            // A simple header click never starts a drag, and a real drag must not dismiss.
+                            if PANEL_DRAGGING.swap(false, Ordering::SeqCst) { return; }
                             *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
                             hide_panel(&app2, "blur");
                         }
@@ -802,15 +837,31 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
     to_sidecar(app, &json!({ "type": "panel_open" }));
 }
 
-/// Right under the icon in the menu bar (macOS, or a taskbar at the top), right above it in a taskbar at the
-/// bottom (Windows), kept inside the screen's usable area. True when it's above the icon.
+/// The panel's physical-pixel bounds, anchored at the bottom-right of the monitor work area.
+/// Keep a visible gutter around it so it never touches or clips against a screen edge or corner.
+fn bottom_right_panel_bounds(area: (f64, f64, f64, f64), scale: f64) -> (f64, f64, f64, f64) {
+    let (ax, ay, aw, ah) = area;
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let margin = (24.0 * s).min(aw.max(1.0).min(ah.max(1.0)) / 4.0);
+    let max_w = (aw - 2.0 * margin).max(1.0);
+    let max_h = (ah - 2.0 * margin).max(1.0);
+    let pw = (PANEL_W * s).min(max_w);
+    let h = (PANEL_H * s).min(max_h);
+    let x = (ax + aw - margin - pw).max(ax + margin);
+    let y = (ay + ah - margin - h).max(ay + margin);
+    (x, y, pw, h)
+}
+
+/// Opens at the bottom-right of the tray icon's monitor (or the primary monitor), within its usable work area.
+/// A 24-point/pixel-scale gutter keeps the panel clear of the screen edges and corners. True means open from bottom.
 fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) -> bool {
     let icon = rect.map(|r| {
         let p = r.position.to_physical::<f64>(1.0);
         let z = r.size.to_physical::<f64>(1.0);
         (p.x, p.y, z.width, z.height)
     });
-    // The icon is in pixels of its own screen; the lookup takes pixels on Windows and points on macOS.
+    // The tray icon identifies which monitor to use; its position no longer determines the panel position.
+    // Its rect is in pixels, while monitor_from_point expects points on macOS and pixels elsewhere.
     let k = tray_scale(app);
     let monitor = match icon {
         Some((x, y, iw, ih)) => app.monitor_from_point((x + iw / 2.0) / k, (y + ih / 2.0) / k).ok().flatten(),
@@ -820,21 +871,11 @@ fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) ->
     let Some(m) = monitor else { return false };
     let s = m.scale_factor();
     let wa = m.work_area();
-    let (ax, ay, aw, ah) = (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64);
-    let gap = 6.0 * s;
-    let margin = 8.0 * s;
-    let h = (PANEL_H * s).min(ah - 2.0 * margin);
-    let pw = PANEL_W * s;
+    let area = (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64);
+    let (x, y, pw, h) = bottom_right_panel_bounds(area, s);
     set_panel_size(w, pw, h, s);
-    let (cx, y, above) = match icon {
-        Some((x, y, iw, ih)) if y + ih / 2.0 < ay + ah / 2.0 => (x + iw / 2.0, (y + ih).max(ay) + gap, false),
-        Some((x, y, iw, _)) => (x + iw / 2.0, y.min(ay + ah) - h - gap, true),
-        None => (ax + aw - pw / 2.0 - margin, ay + gap, false),
-    };
-    let x = (cx - pw / 2.0).clamp(ax + margin, (ax + aw - pw - margin).max(ax + margin));
-    let y = y.clamp(ay + margin.min(gap), (ay + ah - h - margin).max(ay));
     set_panel_position(w, x, y, s);
-    above
+    true
 }
 
 // macOS converts physical sizes with the scale of the screen the window is on now, not the one it's going to,
@@ -1831,7 +1872,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             to_sidecar(app, &json!({ "type": "clipboard_done", "id": msg.get("id"), "ok": msg.get("text").is_some_and(Value::is_string) }));
         }
         // Live mode (a Gemini Live call, switched on by voice_config's live): live_capture streams the open call's mic
-        // (echo-cancelled 16 kHz PCM, back as live_pcm). macOS helper only.
+        // (16 kHz PCM, back as live_pcm). macOS uses voice processing; Windows streams from its selected CPAL input.
         Some("live_capture") => to_voice(app, &json!({ "cmd": "live_capture", "on": msg.get("on").and_then(Value::as_bool) == Some(true) })),
         // `jarvis --talk` (Linux): start a take, or send the one under way.
         Some("talk_toggle") => to_voice(app, &json!({ "cmd": "toggle" })),
@@ -1864,7 +1905,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                 // The language takes are recognised in ("auto": the Mac's own language list). macOS helper only.
                 let lang = msg.get("lang").and_then(Value::as_str).unwrap_or("auto");
                 to_voice(app, &json!({ "cmd": "lang", "id": lang }));
-                // Live mode: the chord's tap opens or hangs up a Gemini Live call (macOS helper only).
+                // Live mode: the chord's tap opens or hangs up a Gemini Live call.
                 let live = msg.get("live").and_then(Value::as_bool) == Some(true);
                 to_voice(app, &json!({ "cmd": "live_mode", "on": live }));
             } else {
@@ -1932,7 +1973,7 @@ fn main() {
         .manage(HighlightChord(Mutex::new(vec!["control".into(), "command".into()])))
         .manage(VoiceModel(Mutex::new(None)))
         .manage(PermGuide(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, pick_folder, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
+        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, pick_folder, esc_watch, relaunch, focus_guide, guide_aside, drag_window, panel_drag_end])
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),
@@ -2000,6 +2041,33 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_opens_bottom_right_with_a_clear_gutter() {
+        let (x, y, w, h) = bottom_right_panel_bounds((0.0, 0.0, 1920.0, 1080.0), 1.0);
+        assert_eq!((w, h), (560.0, 560.0));
+        assert_eq!(x, 1336.0);
+        assert_eq!(y, 496.0);
+        assert_eq!(1920.0 - (x + w), 24.0);
+        assert_eq!(1080.0 - (y + h), 24.0);
+    }
+
+    #[test]
+    fn panel_position_respects_scaled_and_negative_origin_monitors() {
+        let (x, y, w, h) = bottom_right_panel_bounds((-1920.0, 0.0, 3840.0, 2160.0), 2.0);
+        assert_eq!((w, h), (1120.0, 1120.0));
+        assert_eq!(x + w, 1872.0);
+        assert_eq!(y + h, 2112.0);
+        assert_eq!(x, 752.0);
+    }
+
+    #[test]
+    fn panel_shrinks_to_fit_small_work_areas_without_crossing_edges() {
+        let (x, y, w, h) = bottom_right_panel_bounds((100.0, 50.0, 500.0, 500.0), 1.0);
+        assert_eq!((x, y, w, h), (124.0, 74.0, 452.0, 452.0));
+        assert!(x >= 100.0 && y >= 50.0);
+        assert!(x + w <= 600.0 && y + h <= 550.0);
+    }
 
     #[test]
     fn a_second_launch_says_what_it_wants_with_one_flag() {

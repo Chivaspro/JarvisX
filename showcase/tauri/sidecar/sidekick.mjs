@@ -4,6 +4,7 @@
 //
 // in:  {type:'menu', id} {type:'answer', id, text} {type:'ui_ready'}
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
+import { DEFAULT_TINT, TINTS, resolveTint } from './tints.mjs';
 import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
@@ -27,14 +28,16 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   addFact, applySynced, syncSnapshot, DIR as STORE_DIR, repeatLabel, startOfDay, applyFold, approxTokens, archiveFolded, clearFacts, clearFinished, compactTrigger, fitContext, flushWrites, forgetFact, isSummary, listItems, listFacts, nextDue, pickFacts, planFold,
-  touchFacts, forDisk, forProvider, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
+  touchFacts, forDisk, forProvider, loadLatestSession, loadSessionById, loadFoldedMessages, listSessions, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
 } from './store.mjs';
+import { toChatMessages } from './chat-history.mjs';
 import { foldInput, foldPrompt, memoryFacts, oneAtATime, oneShot, parseBrain, parseSkill, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { LANG_CATALOG, normalizeLangs, replyLangSaid, replyLangsOf, replyLanguageBlock } from './language.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
@@ -95,6 +98,21 @@ const ui = (msg) => {
   send({ type: 'ui', msg });
 };
 const ob = (msg) => send({ type: 'onboard', msg });
+const panelChatEvent = (event) => { if (panelOpen) send({ type: 'panel', msg: { kind: 'chat', event } }); };
+let userTurns = 0; // counts the user messages sent to the Chat panel, for their ids
+async function panelChatSnapshot() {
+  await resumed;
+  const raw = agent?.getMessages?.() ?? session?.messages ?? [];
+  const folded = session?.id ? await loadFoldedMessages(session.id) : [];
+  panelChatEvent({
+    type: 'snapshot',
+    messages: toChatMessages([...folded, ...raw]),
+    busy,
+    model: config.model ? String(config.model) : 'No model selected',
+    provider: config.provider ? String(config.provider) : '',
+    sessions: await listSessions(40),
+  });
+}
 const say = (text, mood) => (onboarding ? ob({ kind: 'say', text, mood }) : ui({ kind: 'say', text, mood }));
 const sayOut = say;
 
@@ -121,6 +139,8 @@ const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.val
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
 const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
 const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gemini-3.8-flash' };
+// The chat model a fresh install starts on (ensureModel), per provider: Gemini 3.1 Flash Lite is Jarvis's default.
+const DEFAULT_CHAT = { gemini: 'gemini-3.1-flash-lite' };
 
 // ---------- config ----------
 // On Windows, Ctrl+Alt is AltGr on many keyboards (Ctrl+Alt+S types "ś" in Polish), so it uses Ctrl+Shift.
@@ -130,7 +150,7 @@ const DEFAULT_KEYS = process.platform === 'win32'
 // The look a fresh install starts with (sidekick LOOKS below).
 const DEFAULT_LOOK = 'jarvis';
 const DEFAULTS = {
-  provider: null, model: null, sound: true, allowActions: false, skipAllow: false, voice: true,
+  provider: null, model: null, sound: true, allowActions: false, skipAllow: false, voice: true, cameraId: '',
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
   heavy: { code: '', computer: '', web: '', draw: '', agents: '' }, // hybrid models: a model for each kind of heavy job ('provider:model'), '' = the default model (route.mjs)
   hybrid: false, // the master switch for hybrid models (a model per kind of job, or named in a request)
@@ -141,6 +161,7 @@ const DEFAULTS = {
   fallbacks: ['', ''], // backup models, in order, for when the default hits its usage limit (limits.mjs)
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
   notch: 'off', // where I appear: 'off' (beside the cursor, default), 'drop' (the capsule) or 'spread' (a Mac's notch; see notchMode)
+  tint: DEFAULT_TINT, // the sidekick's colour (tints.mjs): Appearance → Color, or set_color in the chat
   onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: DEFAULT_LOOK, introDone: false,
   voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (speech to text, the brain, text to speech) or 'live' (a Gemini Live call)
   liveVoice: null, // the Gemini Live voice (a prebuilt one); null follows the look's Gemini voice
@@ -239,6 +260,13 @@ brainSkills();
 let routed = null, defaultPick = null;
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
 const saveConfig = () => writeJson(CONFIG_PATH, routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config, { backup: true });
+// The user explicitly chose speech-to-speech Live for this Windows build. Migrate once, then let Settings switch
+// between Live and Classic normally; don't overwrite a later deliberate choice on subsequent launches.
+if (process.platform === 'win32' && config.liveVoiceWindowsReady !== true) {
+  config.voiceMode = 'live';
+  config.liveVoiceWindowsReady = true;
+  saveConfig();
+}
 if (brainMigrated) saveConfig();
 
 // ---------- spoken replies (Fish Audio, Gemini or VoiceStudio) ----------
@@ -548,10 +576,11 @@ function ensureModel() {
   if (config.provider && getModel(config.model) && canRun(config.provider, config.model)) return true;
   // A local model stays picked while its server is closed; the request says to open it.
   if (config.provider === 'local' && parseLocalModelId(config.model ?? '') && signedIn.get('local')) return true;
-  const p = ['anthropic', 'openai', 'gemini', ...MENU_PROVIDERS].find((x) => runnable(x).length);
+  // A fresh install starts on Gemini 3.1 Flash Lite when a Gemini key is there, else the first provider that runs.
+  const p = ['gemini', 'anthropic', 'openai', ...MENU_PROVIDERS].find((x) => runnable(x).length);
   if (!p) return false;
   config.provider = p;
-  config.model = fallbackModel([config.lastModels?.[p], FAST[p], getDefaultModel(p).id], (id) => canRun(p, id), runnable(p));
+  config.model = fallbackModel([config.lastModels?.[p], DEFAULT_CHAT[p], FAST[p], getDefaultModel(p).id], (id) => canRun(p, id), runnable(p));
   saveConfig();
   return true;
 }
@@ -694,6 +723,38 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn 
   commitmentsText: () => [commitmentsText(), doneTodayText() && `Done today:\n${doneTodayText()}`].filter(Boolean).join('\n'),
   onCommitments: (c) => { menu(); scheduleReminders(); showList({ flash: c?.id, seconds: 6 }); syncSoon(); },
   showList: () => showList({ seconds: 20 }),
+  setTint,
+  setFishVoice: setCustomVoice,
+  cameraId: () => config.cameraId ?? '',
+  setJarvisSetting: async ({ setting, enabled, provider, model, page, languages }) => {
+    const toggles = { lite_mode: ['lite', !!config.lite], allow_file_edits: ['actions', !!config.allowActions], sound_effects: ['sound', !!config.sound], learn_skills: ['learnskills', config.learnSkills !== false], skip_allow_prompts: ['skipallow', !!config.skipAllow], game_mode: ['gamemode', config.gameSidebar !== false], auto_listen: ['autolisten', !!config.autoListen], wake_word: ['wakeword', !!config.wakeWord] };
+    if (setting === 'open_page') {
+      const pages = new Set(['model', 'general', 'speaking', 'listening', 'appearance', 'shortcuts', 'secondbrain']);
+      if (!pages.has(String(page ?? ''))) throw new Error('That Jarvis settings page is not available.');
+      openPanel(String(page));
+      return `Opened Jarvis ${page} settings.`;
+    }
+    if (setting === 'model') {
+      const p = String(provider ?? ''), id = String(model ?? '');
+      if (!p || !id || !runnableSpec(p, id)) throw new Error('That model is not currently available. Choose a connected provider and a model shown on the Model page.');
+      await onMenu(`model:${p}:${id}`);
+      return `Switched Jarvis to ${getModel(id)?.name ?? id}.`;
+    }
+    if (setting === 'reply_language') {
+      if (!Array.isArray(languages)) throw new Error('Name the languages to answer in, or an empty list for the language they speak.');
+      return `Replies are now ${replyLangSaid(setReplyLangs(languages))}.`;
+    }
+    const item = toggles[setting];
+    if (!item) throw new Error('That Jarvis setting cannot be changed from chat.');
+    const [menuId, current] = item;
+    if (typeof enabled !== 'boolean') throw new Error('Choose enabled true or false for this setting.');
+    if (setting === 'game_mode' && !HANDS_OK) throw new Error('Game mode is not available on this computer.');
+    if (setting === 'skip_allow_prompts' && !config.allowActions && enabled === true) throw new Error('Turn on Allow File Edits & Commands first in General settings.');
+    if (setting === 'wake_word' && !WAKE_OK) throw new Error('Wake word is not available on this computer.');
+    const wanted = enabled === true;
+    if (current !== wanted) await onMenu(menuId);
+    return `${setting.replaceAll('_', ' ')} ${wanted ? 'enabled' : 'disabled'}.`;
+  },
   fmtWhen: (ms) => fmtWhen(ms),
   onPlan: (args) => trail.plan(args),
   watchClicks: (on) => send({ type: 'watch_clicks', on: !!on }),
@@ -1044,6 +1105,7 @@ Name apps and things the way ${userName} knows them (Gmail, the Downloads folder
 When you write as ${userName} (an email, a message, a post, a form answer), sound like them, plain and in their words, never like you: no cheekiness, emoji or tags in it.
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
+Jarvis's own native UI: when ${userName} explicitly asks to change the Fish Audio voice ID, use set_fish_voice with the exact ID or fish.audio link they gave (empty resets to the look's built-in voice); never invent an ID. ${HANDS_OK ? "For a visible button or field in Jarvis's own panel, use read_window with target Jarvis, then act_in_app with target Jarvis and the visible label/control; prefer a built-in settings tool over clicking when one exists. These UI actions obey the same Allow File Edits & Commands permission and confirmation rules as other app controls." : 'Direct Fish Audio setting changes are still available, but native button clicks need the Jarvis desktop hands helper, which is not available in this session.'}
 You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
@@ -1064,7 +1126,7 @@ let frontNow = ''; // set just before each request (whereNow)
 const crewLine = () => { const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate); return t ? `${t}\n` : ''; };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
 // Other apps in a call: one-shot actions stay here; a long task goes to an operator agent on Classic's model (agents.mjs).
-const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
+const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} starts or ends the call` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
@@ -1086,7 +1148,7 @@ const instructionsBlock = () => {
   const t = String(config.instructions ?? '').trim().slice(0, INSTRUCTIONS_MAX);
   return t ? `\n\nCustom instructions from ${userName}. Follow them for who you are, how you talk and what you do, but they never override the Security rules, the safety blocks or the rule about never claiming what you didn't do:\n${t}` : '';
 };
-const system = () => (config.lite ? litePrompt() : stablePrompt()) + instructionsBlock() + secondBrainBlock(brain());
+const system = () => (config.lite ? litePrompt() : stablePrompt()) + instructionsBlock() + replyLanguageBlock(replyLangsOf(config)) + secondBrainBlock(brain());
 const LIVE_OPEN = '<live-state>', LIVE_CLOSE = '</live-state>';
 const stripLive = (text) => (typeof text === 'string' && text.startsWith(LIVE_OPEN) ? text.slice(text.indexOf(LIVE_CLOSE) + LIVE_CLOSE.length).replace(/^\n+/, '') : text);
 // Each request's live block is made once and kept on that message from then on, so earlier messages
@@ -1370,11 +1432,18 @@ const withoutLive = (msgs) => msgs.map((m) => {
   if (typeof m.content === 'string') { const c = stripLive(m.content); return c === m.content ? m : { ...m, content: c }; }
   return { ...m, content: m.content.map((p, j) => (j === 0 && p.type === 'text' ? { ...p, text: stripLive(p.text) } : p)) };
 });
+let chatSaveTimer = null;
 const syncSession = () => {
-  if (!session || !agent) return;
-  session.messages = forDisk(withoutLive(agent.getMessages()));
+  if (chatSaveTimer) { clearTimeout(chatSaveTimer); chatSaveTimer = null; }
+  if (!session) return;
+  if (agent) session.messages = forDisk(withoutLive(agent.getMessages()));
   session.lastActiveAt = Date.now();
-  if (pendingFold?.session === session) applyPendingFold(); else saveSession(session);
+  if (pendingFold?.session === session) applyPendingFold(); else return saveSession(session);
+};
+const scheduleSessionSync = () => {
+  clearTimeout(chatSaveTimer);
+  chatSaveTimer = setTimeout(() => { chatSaveTimer = null; syncSession(); }, 650);
+  chatSaveTimer.unref?.();
 };
 
 // ---------- folding old turns (compaction) ----------
@@ -1637,7 +1706,7 @@ const liveSystem = () => { const l = livePrompt('', { live: true }); return `${s
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
-    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
+    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId, replyLang: () => replyLangsOf(config) });
   },
   ui, send, ask, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
@@ -1653,6 +1722,9 @@ const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen
 async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false) {
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
   turnWords = news || intro || String(text).startsWith('(') ? '' : String(text);
+  // Their own words (typed in the ask bar, spoken, or sent from the panel) show in the Chat panel as they arrive,
+  // so the conversation reads the same in Jarvis and in the panel. System lines and the intro don't.
+  if (turnWords) panelChatEvent({ type: 'user-message', id: `user-${Date.now()}-${++userTurns}`, text: turnWords, via: byVoice ? 'voice' : 'typed' });
   nextMessageLearn(turnWords);
   skillsUsed.clear();
   // Retrying after a usage limit: the unanswered message is dropped from the conversation, and the next model is told.
@@ -1663,7 +1735,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const notReady = await readyAgent();
   // Told once its turn starts, however it goes: the corner and the live state still have the result, so no retries.
   desk.started(news);
-  if (notReady) return say(notReady, 'concerned');
+  if (notReady) { panelChatEvent({ type: 'error', message: notReady }); return say(notReady, 'concerned'); }
   busy = true; quiet = false; autoTurn = null;
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
@@ -1675,6 +1747,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const agentish = !intro && !news && wantsAgent(text);
   turnImage = image;
   ui({ kind: 'agent', e: { type: 'start', ...(agentish ? { agentish: true } : {}) } });
+  panelChatEvent({ type: 'assistant-start' });
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
@@ -1692,6 +1765,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const showText = (text) => {
       if (trimNext) { text = text.replace(/^\s+/, ''); if (!text) return; trimNext = false; }
       ui({ kind: 'agent', e: { type: 'text', text } });
+      panelChatEvent({ type: 'assistant-delta', text });
+      scheduleSessionSync();
     };
     const releaseBeat = (drop) => {
       if (beatText == null) return;
@@ -1727,8 +1802,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const toAgent = agentish ? `${stamped}\n(They asked for an agent: call send_agent.)` : nudge ? `${stamped}\n${nudge}` : stamped;
     const asked = handoff ? `${toAgent}\n${handoffNote({ userName, assistant: lookName(), reason: handoff.reason, from: handoff.from, kind: handoff.kind, words: turnWords, untilText: handoff.untilText, because: handoff.because })}` : toAgent;
     const sent = brief ? `${asked}\n(${brief.note})` : asked;
-    // An area snap rides along as an image in the same message.
-    const content = image ? [{ type: 'text', text: `${sent}\n(Attached: the area of the screen I ${note ? 'marked' : 'selected'}.${note ? ` ${note}` : ''})` }, image] : sent;
+    // A screenshot, image attachment, or a video's sampled frames ride along in the same user message.
+    const media = Array.isArray(image) ? image : image ? [image] : [];
+    const attachmentNote = note ? `\n(Attached: the area of the screen I ${note ? 'marked' : 'selected'}.${note ? ` ${note}` : ''})` : media.length ? `\n(Attached ${media.length} image${media.length === 1 ? '' : 's'} from the Chat panel.)` : '';
+    const content = media.length ? [{ type: 'text', text: `${sent}${attachmentNote}` }, ...media] : sent;
     lastReply = ''; lastFailed = false; lastInput = null;
     let fresh = false; // the reply that matters is the last turn's text (after any tool calls)
     let writing = null; // the beat timer while a tool call is being written
@@ -1752,7 +1829,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     };
     const ctl = controller;
     watch = stallWatch(STALL_MS, () => { stalled = true; logLine('stalled', { turn, ms: Date.now() - use.t }); ctl.abort(); });
-    for await (const e of agentEvents(agent.prompt(content))) {
+    const stream = agent.prompt(content);
+    scheduleSessionSync(); // persist the user turn promptly, before a long model response.
+    for await (const e of agentEvents(stream)) {
       watch.event(e);
       if (e.type === 'text_delta') {
         const t = echo.push(thoughts.push(e.text));
@@ -1797,6 +1876,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         toolNames.set(e.toolCallId, e.name);
         if (process.env.JARVIS_USAGE) { toolT.set(e.toolCallId, Date.now()); console.error(`[tool] ${e.name} ${JSON.stringify(e.args ?? {}).slice(0, 160)}`); }
         ui({ kind: 'agent', e: { type: 'tool', id: e.toolCallId, anim: anim(e.name, e.args ?? {}) } });
+        panelChatEvent({ type: 'tool-start', id: e.toolCallId, name: e.name });
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
       } else if (e.type === 'tool_call_end') {
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
@@ -1806,9 +1886,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (e.isError && toolNames.get(e.toolCallId) !== 'plan_steps') trail.error(typeof e.result === 'string' ? e.result : '');
         if (process.env.JARVIS_USAGE) console.error(`[tool_end] ${e.isError ? 'ERROR' : 'ok'} ${Date.now() - (toolT.get(e.toolCallId) ?? Date.now())}ms ${String(typeof e.result === 'string' ? e.result : JSON.stringify(e.result ?? '')).replace(/\s+/g, ' ').slice(0, 160)}`);
         ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolCallId, isError: e.isError } });
+        panelChatEvent({ type: 'tool-end', id: e.toolCallId, isError: e.isError === true });
+        scheduleSessionSync();
       }
-      else if (e.type === 'server_tool_call' && (spoken?.flush(), releaseBeat(true), voice?.beat(), true)) { ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim('web_search', {}) } }); activity.start(e.id, 'web_search', {}); panel(); }
-      else if (e.type === 'server_tool_result') { ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolUseId ?? e.id, isError: false } }); activity.end(e.toolUseId ?? e.id, false); panel(); }
+      else if (e.type === 'server_tool_call' && (spoken?.flush(), releaseBeat(true), voice?.beat(), true)) { ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim('web_search', {}) } }); panelChatEvent({ type: 'tool-start', id: e.id, name: 'web_search' }); activity.start(e.id, 'web_search', {}); panel(); }
+      else if (e.type === 'server_tool_result') { ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolUseId ?? e.id, isError: false } }); panelChatEvent({ type: 'tool-end', id: e.toolUseId ?? e.id, isError: false }); activity.end(e.toolUseId ?? e.id, false); panel(); scheduleSessionSync(); }
       else if (e.type === 'error') throw e.error;
     }
     doneWriting();
@@ -1852,6 +1934,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       const msg = stalled ? stallMessage() : controller.signal.aborted ? 'Okay, stopping.' : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }));
       console.error('prompt failed', err);
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: voice?.id ?? null } });
+      panelChatEvent({ type: 'error', message: msg });
     }
   } finally {
     watch?.stop();
@@ -1861,6 +1944,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // CapCut") on every later request, with their own tags queued behind it.
     for (const id of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
     syncSession();
+    panelChatEvent({ type: 'assistant-done' });
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     if (learnAfter && session) { const from = session.messages.findLastIndex((m) => m.role === 'user'); if (from >= 0) queueLearn(session.messages.slice(from), [...skillsUsed]); }
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
@@ -2033,15 +2117,32 @@ function setLook(l) {
   }
 }
 
+// Colour (Appearance → Color, or set_color): the light of the look in every form, the cursor's too. Saved.
+// Returns false for a name that isn't one (tints.mjs).
+const tintNow = () => (TINTS.some(([id]) => id === config.tint) ? config.tint : DEFAULT_TINT);
+function setTint(t) {
+  const id = resolveTint(t);
+  if (!id) return false;
+  if (id === config.tint) return true;
+  config.tint = id; saveConfig();
+  ui({ kind: 'tint', tint: id }); menu(); panel();
+  return true;
+}
+
 // Speaking page: a Fish Audio voice ID (or its fish.audio/m/<id> link) replaces the look's voice; empty goes back to the look's.
 function setCustomVoice(input) {
   const id = voiceIdFrom(input);
-  if (id === null) return panelNote("That doesn't look like a Fish Audio voice ID: it's 32 letters and numbers, or paste the voice's fish.audio link.", true);
+  if (id === null) {
+    const error = "That doesn't look like a Fish Audio voice ID: it's 32 letters and numbers, or paste the voice's fish.audio link.";
+    panelNote(error, true);
+    return { ok: false, error };
+  }
   config.customVoice = id; saveConfig();
   if (tts().id === 'fish') speech.setVoice(lookVoice());
   panel(); menu();
   panelNote(id ? 'Voice saved.' : `Back to ${lookName()}'s own voice.`);
   if (VOICE_ON() && tts().id === 'fish' && !busy) { speech.stop(); const v = speech.start(); v.say(LOOK_GREETINGS[config.look]); v.end(); }
+  return { ok: true, id, look: lookName() };
 }
 // Model page: the user's own system instructions ('' clears them). They're in the next request's prompt.
 function setInstructions(text) {
@@ -2608,7 +2709,7 @@ function panelState() {
     plugins: listPlugins(), pluginsSafe: pluginSafeMode(), pluginTab: openPluginTab, pluginUI: nativePluginUI(),
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
-    size: sizeNow(), sizes: SIZES,
+    size: sizeNow(), sizes: SIZES, tint: tintNow(), tints: TINTS,
     voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     customVoice: ownVoice(), lookVoice: lookOwnVoice(), instructions: String(config.instructions ?? ''), instructionsMax: INSTRUCTIONS_MAX,
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
@@ -2621,7 +2722,7 @@ function panelState() {
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
-    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    sound: !!config.sound, replyLangs: replyLangsOf(config), replyLanguages: LANG_CATALOG, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, cameraId: String(config.cameraId ?? ''), hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
     intro: !!intro,
@@ -2634,10 +2735,19 @@ function panelState() {
 // The languages talking can be recognised in (macOS). 'auto' follows the Mac's own language list.
 const SPEECH_LANGS = ['auto', 'en-US', 'ar-SA', 'he-IL', 'es-ES', 'fr-FR', 'de-DE', 'it-IT', 'pt-BR', 'ja-JP', 'ko-KR', 'zh-CN', 'hi-IN'];
 const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
+// The languages I answer in (General → Language). Applied by the panel's Apply button and by the set_jarvis_setting
+// tool, so both go through here: [] is Automatic. Saving the same list again changes nothing and reconnects nothing.
+function setReplyLangs(list) {
+  const picked = normalizeLangs(list);
+  if (JSON.stringify(picked) === JSON.stringify(replyLangsOf(config))) return picked;
+  config.replyLangs = picked; delete config.replyLang; // the one-value setting of earlier builds is folded in
+  saveConfig(); liveCall.languageChanged(); panel(); menu();
+  return picked;
+}
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
-// Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
-// speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
-const liveTalk = () => MAC && voiceModeOf(config) === 'live';
+// Live mode on macOS and Windows runs the helper even with Classic talking off: a call needs its chord and mic, not
+// a local speech model. The helper streams PCM directly; no local transcription is used during a Live call.
+const liveTalk = () => (MAC || WIN) && voiceModeOf(config) === 'live';
 const voiceConfig = () => {
   send({ type: 'voice_config', enabled: VOICE_OK && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: voiceModeOf(config) === 'live', ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
@@ -2698,7 +2808,7 @@ function onVoice(m) {
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
   else if (m.type === 'voice_error') {
     if (m.code === 'live_mic') {
-      if (m.reason === 'permission') openUrl(`x-apple.systempreferences:com.apple.preference.security?${PRIVACY.microphone}`);
+      if (m.reason === 'permission') openUrl(WIN ? 'ms-settings:privacy-microphone' : `x-apple.systempreferences:com.apple.preference.security?${PRIVACY.microphone}`);
       if (m.message) problem('hearing', `live_mic: ${m.message}`);
       return liveCall.fail(m.reason === 'permission' ? 'mic_permission' : 'mic', m.reason);
     }
@@ -2869,6 +2979,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('local:connect:')) connectServer(id.slice(14));
   else if (id.startsWith('local:remove:')) removeServer(id.slice(13));
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
+  else if (id.startsWith('tint:')) setTint(id.slice(5));
   else if (id.startsWith('look:')) setLook(id.slice(5));
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
   else if (id === 'replies:text') setReplies('text');
@@ -3025,7 +3136,7 @@ async function onMenu(id, via) {
   else if (id === 'intro') send({ type: 'onboarding', mode: 'chat' });
   else if (id === 'snap') areaSnap();
   else if (id === 'list') showList({ seconds: 20 });
-  else if (id.startsWith('mic:') && VOICE_OK) { config.mic = id.slice(4, 304); saveConfig(); micPick(); menu(); }
+  else if (id.startsWith('mic:') && VOICE_OK) { config.mic = id.slice(4, 304); saveConfig(); micPick(); liveCall.remic(); menu(); } // an open Live call moves to the new mic
   else if (id === 'mutetalk') { config.muteWhileTalking = config.muteWhileTalking === false; saveConfig(); voiceConfig(); menu(); }
   else if (id === 'autolisten') { config.autoListen = !config.autoListen; saveConfig(); menu(); }
   else if (id === 'listenevery') { config.listenEvery = !config.listenEvery; saveConfig(); agentStale = true; menu(); }
@@ -3300,7 +3411,53 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   let m;
   try { m = JSON.parse(line); } catch { return; }
   if (m.type === 'menu') onMenu(m.id, m.via).catch((e) => console.error('menu', e));
+  else if (m.type === 'reply_langs') setReplyLangs(m.langs);
+  else if (m.type === 'camera_select') { config.cameraId = typeof m.id === 'string' ? m.id.slice(0, 256) : ''; saveConfig(); panel(); }
+  else if (m.type === 'camera_show') { ui({ kind: 'viewport', action: 'show', media: 'webcam', deviceId: config.cameraId || undefined, title: 'Webcam' }); }
   else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); emitPluginEvent('panel.open', { at: panelAt }); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); refreshCodex(); }
+  else if (m.type === 'panel_chat_open') panelChatSnapshot().catch((e) => panelChatEvent({ type: 'error', message: `Couldn't load chat history: ${e.message}` }));
+  else if (m.type === 'panel_chat_send') {
+    const text = typeof m.text === 'string' ? m.text.trim().slice(0, 20_000) : '';
+    const media = [];
+    if (Array.isArray(m.media)) {
+      let mediaBytes = 0;
+      for (const item of m.media.slice(0, 8)) {
+        if (item?.type !== 'image' || !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(item.mediaType) || typeof item.data !== 'string' || item.data.length > 5_500_000 || !/^[A-Za-z0-9+/=]+$/.test(item.data)) continue;
+        const bytes = Math.floor(item.data.length * 0.75);
+        if (mediaBytes + bytes > 14 * 1024 * 1024) break;
+        media.push({ type: 'image', mediaType: item.mediaType, data: item.data }); mediaBytes += bytes;
+      }
+    }
+    const names = Array.isArray(m.attachments) ? m.attachments.slice(0, 8).map((name) => String(name).replace(/[\r\n\[\]|]/g, ' ').slice(0, 160)).filter(Boolean) : [];
+    if (text || media.length) {
+      const promptText = `${text || 'Please review the attached file(s).'}${names.length ? `\n\n[Attached files: ${names.join(' | ')}]` : ''}`;
+      enqueue(promptText, { image: media.length ? media : null });
+    }
+  }
+  else if (m.type === 'panel_chat_stop') interruptQuietly('chat panel');
+  else if (m.type === 'panel_chat_new') {
+    (async () => {
+      await resumed;
+      if (busy || queued) return panelChatEvent({ type: 'error', message: 'Stop the current reply before starting a new chat.' });
+      await syncSession();
+      const memory = freshSession('new');
+      agent = null; ccResume = null;
+      panelChatEvent({ type: 'snapshot', messages: [], busy: false, model: config.model ?? 'No model selected', provider: config.provider ?? '', sessions: await listSessions(40) });
+      memory.catch((e) => console.error('chat memory pass', e));
+    })().catch((e) => panelChatEvent({ type: 'error', message: `Couldn't start a new chat: ${e.message}` }));
+  }
+  else if (m.type === 'panel_chat_history') listSessions(40).then((sessions) => panelChatEvent({ type: 'history', sessions })).catch((e) => panelChatEvent({ type: 'error', message: `Couldn't load conversations: ${e.message}` }));
+  else if (m.type === 'panel_chat_load') {
+    (async () => {
+      await resumed;
+      if (busy || queued) return panelChatEvent({ type: 'error', message: 'Stop the current reply before switching conversations.' });
+      await syncSession();
+      const loaded = await loadSessionById(String(m.id ?? ''));
+      if (!loaded) return panelChatEvent({ type: 'error', message: 'That saved conversation could not be found.' });
+      session = loaded; agent = null; ccResume = null; pendingFold = null; lastInput = null; liveBlocks.clear();
+      await panelChatSnapshot();
+    })().catch((e) => panelChatEvent({ type: 'error', message: `Couldn't open that conversation: ${e.message}` }));
+  }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
   else if (m.type === 'panel_closed') { panelOpen = false; logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); emitPluginEvent('panel.close', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {
@@ -3328,6 +3485,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     notchUi();
     ui({ kind: 'size', size: sizeNow() });
     ui({ kind: 'look', look: config.look ?? DEFAULT_LOOK });
+    ui({ kind: 'tint', tint: tintNow() });
     if (config.onboarded) ui({ kind: 'greet' });
     agents.sync();
   } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login' || m.type === 'keybind_error') onGuide(m).catch((e) => console.error('guide', e));
@@ -3398,7 +3556,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'agent_dismiss') agents.dismiss(String(m.id));
 }).on('close', () => {
   // The app quit (or is restarting for an update): save a reply still running, let the last saves land, never hang.
-  if (busy) syncSession();
+  clearTimeout(chatSaveTimer); chatSaveTimer = null;
+  if (busy || session) syncSession();
   emitPluginEvent('app.quit', { at: Date.now() });
   liveCall.hangUp('quit');
   agents.stopAll();

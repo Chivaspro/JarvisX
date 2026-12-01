@@ -1,8 +1,5 @@
-// Voice helper for Jarvis on Windows and Linux: the twin of voice/main.swift, with the same JSON lines in and out.
-// Watches the talk chord (GetAsyncKeyState on Windows, the X server on Linux X11 sessions; neither needs a
-// permission), records the default microphone and
-// transcribes on this PC with NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via parakeet-rs). Parakeet isn't a
-// streaming model, so live text comes from re-reading the take about once a second.
+// Voice helper for Jarvis on Windows and Linux: Classic mode transcribes locally with Parakeet; Live mode streams
+// 16 kHz mono PCM directly to Gemini Live without a local transcript. The helper watches the talk chord globally.
 // Hold the chord = push-to-talk (release sends). Quick tap = hands-free (ends on a pause or another tap).
 // While the chord is held, moving the cursor round something circles it (ink.rs); the circled area goes out with
 // what was said, as on macOS (Windows only). On Wayland no app can watch the keyboard, so there {"cmd":"toggle"}
@@ -24,6 +21,7 @@ mod keys;
 mod wake;
 
 use audio::{MicError, Sink, Source};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use parakeet_rs::{ExecutionConfig, ParakeetTDT, Transcriber};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -54,6 +52,8 @@ pub enum Ev {
     Cmd(Value),
     StdinClosed,
     Level(f64),
+    /// Raw 16 kHz mono signed PCM for Gemini Live; never transcribed locally.
+    Pcm(Vec<i16>),
     AudioFailed(MicError),
     Text { take: u64, text: String, last: bool, wake: bool },
     EngineFailed(String),
@@ -221,6 +221,8 @@ struct Voice {
     take: u64,
     buf: Arc<Mutex<Vec<f32>>>,
     source: Option<Source>,
+    live_mode: bool,
+    live_capture: bool,
     engine: Option<Sender<Job>>,
     engine_error: Option<String>,
     reading: bool,
@@ -273,6 +275,8 @@ impl Voice {
             take: 0,
             buf: Arc::new(Mutex::new(Vec::new())),
             source: None,
+            live_mode: false,
+            live_capture: false,
             engine,
             engine_error: None,
             reading: false,
@@ -355,6 +359,15 @@ impl Voice {
             let at = *self.released_at.get_or_insert(now);
             now - at >= RELEASE_DEBOUNCE
         };
+
+        // Live is a phone-style call: one chord tap opens it, another hangs it up. No local ASR take is created.
+        if self.live_mode {
+            if self.phase == Phase::Idle && chord && !prev && !self.blocked {
+                self.blocked = true;
+                emit(json!({ "type": "live_toggle" }));
+            }
+            return;
+        }
 
         match self.phase {
             Phase::Idle => {
@@ -478,6 +491,51 @@ impl Voice {
         };
         self.source = Some(started?);
         Ok(())
+    }
+
+    fn open_live_audio(&mut self) -> Result<(), MicError> {
+        let sink = Sink::new_live(self.tx.clone());
+        let started = match &self.test_audio {
+            Some(p) => audio::play_file(p, sink).map_err(|e| MicError::new("failed", e)),
+            None => audio::open_mic(sink),
+        };
+        self.source = Some(started?);
+        Ok(())
+    }
+
+    fn set_live_mode(&mut self, on: bool) {
+        if self.live_mode == on { return; }
+        if self.phase != Phase::Idle { self.cancel(); }
+        if self.phase == Phase::Wake { self.stop_wake(); }
+        if !on { self.set_live_capture(false); }
+        self.live_mode = on;
+        self.blocked = true; // a chord held while switching modes must not accidentally open a call
+        log(if on { "Gemini Live mode on" } else { "Gemini Live mode off" });
+    }
+
+    fn set_live_capture(&mut self, on: bool) {
+        if !on {
+            self.live_capture = false;
+            self.stop_audio();
+            return;
+        }
+        if !self.live_mode {
+            log("live capture refused: Live mode is off");
+            return;
+        }
+        if self.live_capture && self.source.is_some() { return; }
+        self.stop_audio();
+        match self.open_live_audio() {
+            Ok(()) => {
+                self.live_capture = true;
+                log("live mic: streaming 16 kHz PCM directly (no local transcription)");
+            }
+            Err(e) => {
+                self.live_capture = false;
+                log(&format!("live mic: {} ({})", e.detail, e.reason));
+                emit(json!({ "type": "error", "code": "live_mic", "reason": if e.reason == "blocked" { "permission" } else { "failed" }, "message": e.detail }));
+            }
+        }
     }
 
     fn start_audio(&mut self) {
@@ -698,7 +756,7 @@ impl Voice {
 
     // Never asks for anything: wake listening starts only once the model is there and the mic is allowed.
     fn wake_allowed(&mut self, now: f64) -> bool {
-        if !self.wake_on || self.wake_hold || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
+        if self.live_mode || !self.wake_on || self.wake_hold || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
             return false;
         }
         if !keys::mic_allowed() {
@@ -823,7 +881,9 @@ impl Voice {
             Ev::Cmd(msg) => match msg.get("cmd").and_then(Value::as_str) {
                 Some("cancel") => self.external_cancel(),
                 Some("listen") => self.listen_now(msg.get("wait").and_then(Value::as_f64)),
-                Some("toggle") => self.toggle(),
+                Some("toggle") => { if self.live_mode { emit(json!({ "type": "live_toggle" })); } else { self.toggle(); } },
+                Some("live_mode") => self.set_live_mode(msg.get("on").and_then(Value::as_bool) == Some(true)),
+                Some("live_capture") => self.set_live_capture(msg.get("on").and_then(Value::as_bool) == Some(true)),
                 // The panel's mic picker: the list, and a pick (a name from it; none or "" is the default), used from the
                 // next time the mic opens.
                 Some("mics") => emit(audio::mics()),
@@ -848,9 +908,20 @@ impl Voice {
                 _ => {}
             },
             Ev::StdinClosed => return true,
-            Ev::Level(v) => self.on_level(v),
+            Ev::Level(v) => { if !self.live_capture { self.on_level(v); } },
+            Ev::Pcm(samples) => {
+                let mut bytes = Vec::with_capacity(samples.len() * 2);
+                for sample in samples { bytes.extend_from_slice(&sample.to_le_bytes()); }
+                emit(json!({ "type": "pcm", "data": BASE64.encode(bytes) }));
+            }
             Ev::AudioFailed(e) => {
                 log(&format!("audio stream: {} ({})", e.detail, e.reason));
+                if self.live_capture {
+                    self.live_capture = false;
+                    self.stop_audio();
+                    emit(json!({ "type": "error", "code": "live_mic", "reason": if e.reason == "blocked" { "permission" } else { "failed" }, "message": e.detail }));
+                    return false;
+                }
                 if self.phase == Phase::Wake {
                     // Wake listening never bothers the user: it tries again later.
                     self.stop_wake();
@@ -978,6 +1049,46 @@ mod tests {
         let (jobs, jrx) = mpsc::channel();
         let (tx, _events) = mpsc::channel();
         (Voice::new(Some(jobs), Some(wav.clone()), tx), jrx, wav)
+    }
+
+    #[test]
+    fn live_mode_toggle_never_starts_a_local_transcription_take() {
+        let (mut v, jobs, wav) = voice();
+        v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": true })));
+        assert!(v.live_mode);
+        v.handle(Ev::Cmd(json!({ "cmd": "toggle" })));
+        assert_eq!(v.phase, Phase::Idle, "Live is not a Parakeet take");
+        assert!(v.source.is_none(), "the call opens its dedicated mic only after Gemini connects");
+        assert!(jobs.try_recv().is_err(), "no transcript job is queued in Live mode");
+        v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": false })));
+        assert!(!v.live_mode);
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn live_capture_streams_pcm_without_a_parakeet_model() {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1000);
+        let wav = std::env::temp_dir().join(format!("jarvis-live-test-{}-{}.wav", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let spec = hound::WavSpec { channels: 1, sample_rate: RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut writer = hound::WavWriter::create(&wav, spec).expect("test wav");
+        for i in 0..RATE / 2 { writer.write_sample(((i as f32 * 0.2).sin() * 8000.0) as i16).expect("sample"); }
+        writer.finalize().expect("wav written");
+        let (tx, rx) = mpsc::channel();
+        let mut v = Voice::new(None, Some(wav.clone()), tx);
+        v.set_live_mode(true);
+        v.set_live_capture(true);
+        assert!(v.live_capture && v.source.is_some());
+        let pcm = loop {
+            match rx.recv_timeout(Duration::from_secs(2)).expect("Live PCM frame") {
+                Ev::Pcm(samples) => break samples,
+                Ev::Level(_) => continue,
+                _ => panic!("unexpected event from Live mic"),
+            }
+        };
+        assert!(!pcm.is_empty(), "the Live call receives audio samples without local ASR");
+        v.set_live_capture(false);
+        assert!(!v.live_capture && v.source.is_none());
+        let _ = std::fs::remove_file(wav);
     }
 
     #[test]

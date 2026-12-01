@@ -1,0 +1,19 @@
+html, body, #chat-preview-root { width: 100%; height: 100%; min-height: 100%; margin: 0; }
+body { display: grid; place-items: center; padding: 18px; overflow: auto; background: #02080b; user-select: auto; }
+.preview-page { width: min(760px, 100%); display: grid; justify-items: center; gap: 9px; }
+.preview-topline { width: min(560px, 100%); display: flex; align-items: center; gap: 9px; color: var(--ink); font: 700 10px/1.25 var(--mono); letter-spacing: .07em; }
+.preview-topline > div { display: grid; gap: 2px; }
+.preview-topline small { color: var(--ink-3); font: 500 8px/1.2 var(--mono); letter-spacing: 0; }
+.preview-led { width: 7px; height: 7px; flex: none; background: var(--accent); box-shadow: 0 0 9px rgba(var(--accent-rgb), .7); }
+.preview-demo-tag, .preview-window-tag { margin-left: auto; padding: 3px 6px; border: 1px solid var(--line); color: var(--accent); font: 700 8px/1 var(--mono); letter-spacing: .08em; }
+.preview-frame { width: min(560px, calc(100vw - 36px)); height: min(560px, calc(100vh - 104px)); min-height: 440px; }
+.preview-head { flex: none; min-height: 76px; }
+.preview-avatar { display: grid; place-items: center; width: 58px; height: 48px; margin: 0; border: 1px solid var(--accent); color: var(--accent); font: 900 24px/1 var(--display); clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px), calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px); }
+.preview-window-tag { margin: 0 12px 0 0; color: var(--ink-3); }
+.preview-body { padding-top: 4px; }
+.preview-body #pane-chat { min-width: 0; }
+.preview-body .jc-chat-mount { display: flex; width: 100%; min-width: 0; min-height: 0; height: 100%; }
+.preview-sidebar-note { display: flex; align-items: center; gap: 6px; margin-top: auto; padding: 8px 3px 0; border-top: 1px dashed var(--line); color: var(--ink-3); font: 500 8px/1.2 var(--mono); }
+.preview-sidebar-note .led { width: 6px; height: 6px; }
+.preview-footnote { width: min(560px, 100%); margin: 0; color: #78928d; text-align: center; font: 500 8px/1.45 var(--mono); }
+@media (max-width: 600px) { body { padding: 8px; } .preview-frame { width: calc(100vw - 16px); height: calc(100vh - 72px); min-height: 360px; } .preview-window-tag { display: none; } }
